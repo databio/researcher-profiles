@@ -139,6 +139,7 @@ dev = [
     "jsonschema>=4.21",
     "pytest",
     "pytest-cov",
+    "ruff==0.17.1",
     # The declared build backend, installed so tests/test_packaging.py can
     # build a real wheel offline and assert the consumer skill is inside it.
     "hatchling",
