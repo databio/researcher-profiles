@@ -108,6 +108,29 @@ def test_error_responses(status, headers, exc_type, message):
     assert err.__cause__ is None
 
 
+def test_refusal_reason_is_kept_without_search_text_or_orcids():
+    def handler(request):
+        msg = (
+            "'grant' is no longer a work type; bad filter "
+            "title.search:Secret Terms|other words, author.orcid:0000-0002-1825-0097"
+        )
+        return httpx.Response(400, json={"error": "Invalid query", "message": msg})
+
+    params = {
+        "filter": "title.search:secret terms|other words,author.orcid:0000-0002-1825-0097,"
+        "type:!grant"
+    }
+    with pytest.raises(OpenAlexHTTPError) as ei:
+        _client(handler).get("/works", params)
+    err = str(ei.value)
+    assert ei.value.status == 400
+    assert "'grant' is no longer a work type" in err
+    assert "secret terms" not in err.lower()
+    assert "other words" not in err
+    assert "0000-0002-1825-0097" not in err
+    assert KEY not in err
+
+
 def test_transport_errors_drop_the_chain():
     def boom(request):
         raise httpx.ConnectError(f"cannot reach {request.url}")

@@ -457,13 +457,14 @@ _MAX_CITES_SEEDS = 100
 _MAX_AUTHOR_ORCIDS_PER_QUERY = 50
 
 #: OpenAlex ``type`` values that are not scholarly narrative outputs: bare
-#: software/code dumps, catch-all deposits, review reports, grant records, etc.
+#: software/code dumps, catch-all deposits, review reports, etc.
 #: ``dataset`` is kept: OpenAlex types some genuine method papers as datasets.
 #: ``book`` is dropped: in practice these are self-published volumes, not
-#: papers. A deposit mis-typed as ``article`` still slips through.
-DEFAULT_EXCLUDE_TYPES = frozenset(
-    {"software", "other", "paratext", "libguides", "grant", "peer-review", "book"}
-)
+#: papers. A deposit mis-typed as ``article`` still slips through. Keep every
+#: value a current OpenAlex work type (https://api.openalex.org/types): OpenAlex
+#: refuses a query naming a retired one (``grant``, ``libguides``), and
+#: :func:`fetch_new_works` then runs it without the type filter and says so.
+DEFAULT_EXCLUDE_TYPES = frozenset({"software", "other", "paratext", "peer-review", "book"})
 
 
 #: How many inferred topics (by share of papers) join the feed query. They have
@@ -878,6 +879,7 @@ def fetch_new_works(
     per_page: int = 100,
     max_pages: int = 5,
     exclude_types: set[str] | frozenset[str] | None = None,
+    problems: list[str] | None = None,
 ) -> list[PaperRecord]:
     """Query OpenAlex for works published since ``since`` relevant to a profile.
 
@@ -911,17 +913,30 @@ def fetch_new_works(
     work ``cites_works`` (which seed ids it references), and ``author_orcids``
     (the bare ORCID iDs of its authors, whichever query found it).
 
-    A failure on any page (an ``OpenAlexError``) propagates and discards the
-    works already collected.
+    OpenAlex changes its vocabulary under us (it retired the ``grant`` work
+    type, and every query naming it got HTTP 400), so one refused query does
+    not sink the rest:
+
+    - A query OpenAlex refuses with HTTP 400 is retried once without its
+      ``type:!`` clauses; the post-parse type check still drops the excluded
+      types, so only page budget is lost.
+    - A query mode that still fails (an ``OpenAlexHTTPError``) is skipped and
+      the other modes run; works it collected before failing are kept.
+    - Each fallback or skipped mode adds one line to ``problems`` (when given)
+      and to the log, so a degraded search is visible rather than silent.
+    - Only when every query mode fails is the first failure raised. A budget
+      or key error (429/401) is raised at once, as before.
     """
     if exclude_types is None:
         exclude_types = DEFAULT_EXCLUDE_TYPES
     drop_types = {t.strip().lower() for t in exclude_types if t and t.strip()}
     queries = _new_works_queries(since, topics, seed_work_ids, drop_types, author_orcids)
+    type_clause = _type_clause(drop_types)
     seeds = {str(s).rsplit("/", 1)[-1] for s in (seed_work_ids or []) if s}
 
     by_key: dict[str, PaperRecord] = {}
-    for kind, filt in queries:
+
+    def collect(kind: str, filt: str) -> None:
         pages = 1 if kind == "followed" else max_pages
         for raw in _iter_work_results(client, filt, per_page=per_page, max_pages=pages):
             rec = _accept_new_work(raw, drop_types)
@@ -929,7 +944,42 @@ def fetch_new_works(
                 continue
             rec = by_key.setdefault(rec.openalex_id or f"title:{rec.title.lower()}", rec)
             _tag_found_by(rec, kind, raw, seeds)
+
+    failures: list[OpenAlexHTTPError] = []
+    for kind, filt in queries:
+        try:
+            note = _run_new_works_query(collect, kind, filt, type_clause)
+        except OpenAlexHTTPError as e:
+            failures.append(e)
+            note = f"{kind} search failed ({e})"
+        if note:
+            logger.warning("fetch_new_works: %s", note)
+            if problems is not None:
+                problems.append(note)
+    if len(failures) == len(queries):
+        raise failures[0]
     return list(by_key.values())
+
+
+def _run_new_works_query(collect, kind: str, filt: str, type_clause: str) -> str | None:
+    """Run one query mode; a note when it had to drop its type filter.
+
+    Raises ``OpenAlexHTTPError`` when the query fails even without it.
+    """
+    try:
+        collect(kind, filt)
+        return None
+    except OpenAlexHTTPError as e:
+        if e.status != 400 or not type_clause or not filt.endswith(type_clause):
+            raise
+        refused = e
+    collect(kind, filt.removesuffix(type_clause))
+    return f"{kind} search ran without its type filter, which OpenAlex refused ({refused})"
+
+
+def _type_clause(drop_types: set[str]) -> str:
+    """The ``type:!x`` negations appended to every new-works filter."""
+    return "".join(f",type:!{t}" for t in sorted(drop_types))
 
 
 def _tag_found_by(rec: PaperRecord, kind: str, raw: dict, seeds: set[str]) -> None:
@@ -959,7 +1009,7 @@ def _new_works_queries(
     """``(kind, filter)`` per query mode: topic ids, free text, cites, then followed authors."""
     since_str = since.isoformat() if hasattr(since, "isoformat") else str(since)
     base_filter = f"from_publication_date:{since_str}"
-    type_clause = "".join(f",type:!{t}" for t in sorted(drop_types))
+    type_clause = _type_clause(drop_types)
 
     queries: list[tuple[str, str]] = []
     for clause in _topic_filters(list(topics or [])):

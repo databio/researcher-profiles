@@ -365,6 +365,78 @@ class TestFetchNewWorks:
         out = fetch_new_works(client, since="2026-01-01", topics=["chromatin"])
         assert [w.openalex_id for w in out] == ["W1"]
 
+    def test_refused_type_filter_is_retried_without_it_and_reported(self):
+        from researcher_profiles.openalex import fetch_new_works
+        from researcher_profiles.openalex_client import OpenAlexHTTPError
+
+        # OpenAlex retires a work type: every query naming it gets a 400. The
+        # search must still run (types dropped post-parse) and say what happened.
+        software = _fetch_work("W2", wtype="software")
+
+        def respond(p):
+            if "type:!" in p["filter"]:
+                raise OpenAlexHTTPError("OpenAlex /works: HTTP 400: no such type", status=400)
+            return {"results": [_fetch_work("W1"), software], "meta": {"next_cursor": None}}
+
+        client, calls = self._stub(respond)
+        problems: list[str] = []
+        out = fetch_new_works(
+            client,
+            since="2026-01-01",
+            topics=["chromatin"],
+            seed_work_ids=["W9"],
+            problems=problems,
+        )
+        assert [w.openalex_id for w in out] == ["W1"]  # software still dropped
+        assert len(calls) == 4  # each of the two modes: refused, then retried
+        assert len(problems) == 2
+        assert all("without its type filter" in p and "no such type" in p for p in problems)
+
+    def test_one_failing_mode_does_not_sink_the_others(self):
+        from researcher_profiles.openalex import fetch_new_works
+        from researcher_profiles.openalex_client import OpenAlexHTTPError
+
+        def respond(p):
+            if "title_and_abstract.search:" in p["filter"]:
+                raise OpenAlexHTTPError("OpenAlex /works: HTTP 400: bad search", status=400)
+            return {"results": [_fetch_work("W1")], "meta": {"next_cursor": None}}
+
+        client, _calls = self._stub(respond)
+        problems: list[str] = []
+        out = fetch_new_works(
+            client,
+            since="2026-01-01",
+            topics=["chromatin"],
+            seed_work_ids=["W9"],
+            problems=problems,
+        )
+        assert [w.openalex_id for w in out] == ["W1"]
+        assert problems == ["text search failed (OpenAlex /works: HTTP 400: bad search)"]
+
+    def test_every_mode_failing_raises(self):
+        from researcher_profiles.openalex import fetch_new_works
+        from researcher_profiles.openalex_client import OpenAlexHTTPError
+
+        def respond(p):
+            raise OpenAlexHTTPError("OpenAlex /works: HTTP 500", status=500)
+
+        client, calls = self._stub(respond)
+        with pytest.raises(OpenAlexHTTPError, match="HTTP 500"):
+            fetch_new_works(client, since="2026-01-01", topics=["chromatin"], seed_work_ids=["W9"])
+        assert len(calls) == 2  # a 500 is not retried without the type filter
+
+    def test_budget_error_is_raised_at_once(self):
+        from researcher_profiles.openalex import fetch_new_works
+        from researcher_profiles.openalex_client import OpenAlexBudgetError
+
+        def respond(p):
+            raise OpenAlexBudgetError("OpenAlex /works: HTTP 429")
+
+        client, calls = self._stub(respond)
+        with pytest.raises(OpenAlexBudgetError):
+            fetch_new_works(client, since="2026-01-01", topics=["chromatin"], seed_work_ids=["W9"])
+        assert len(calls) == 1
+
     def test_no_topics_and_no_seeds_is_an_error(self):
         from researcher_profiles.openalex import fetch_new_works
 

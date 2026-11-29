@@ -22,6 +22,7 @@ error types import on a core-only install.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from typing import Any
 
@@ -50,7 +51,56 @@ class OpenAlexAuthError(OpenAlexError):
 
 
 class OpenAlexHTTPError(OpenAlexError):
-    """Any other failure; the message is a status and a path only."""
+    """Any other failure: the path, the HTTP ``status`` (``None`` for a network
+    error), and OpenAlex's own reason when it gave one."""
+
+    def __init__(self, message: str, *, status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
+
+#: Filter keys whose values are someone's words or identity (``title.search``,
+#: ``author.orcid``...). An error message never repeats them.
+_PRIVATE_FILTER_KEYS = ("search", "orcid")
+
+
+def _private_values(params: dict) -> list[str]:
+    """The search text and ORCID iDs in ``params``, longest first."""
+    found: set[str] = set()
+    for key, value in params.items():
+        if key == "search":
+            found.add(str(value))
+        elif key == "filter":
+            for clause in str(value).split(","):
+                name, _, val = clause.partition(":")
+                if any(p in name for p in _PRIVATE_FILTER_KEYS):
+                    found.add(val)
+                    found.update(val.split("|"))
+    return sorted((v.strip() for v in found if len(v.strip()) >= 3), key=len, reverse=True)
+
+
+def _refusal_reason(r, params: dict) -> str:
+    """OpenAlex's own explanation of a refused request, as ``": <reason>"``.
+
+    Only for a 4xx (the request itself was refused), from the JSON ``message``
+    (else ``error``), cut to 300 characters, with any search text or ORCID iD
+    from ``params`` blanked out; ``""`` when there is none. Without it a refusal
+    reads as a bare "HTTP 400", which hid a retired work type for weeks. The key
+    travels in a header, so the reason cannot echo it.
+    """
+    if not 400 <= r.status_code < 500:
+        return ""
+    try:
+        body = r.json()
+    except ValueError:
+        return ""
+    reason = (body.get("message") or body.get("error")) if isinstance(body, dict) else None
+    if not reason:
+        return ""
+    text = str(reason)
+    for value in _private_values(params):
+        text = re.sub(re.escape(value), "[…]", text, flags=re.IGNORECASE)
+    return f": {text[:300]}"
 
 
 def _float(value: Any) -> float | None:
@@ -157,7 +207,10 @@ class OpenAlexClient:
         if r.status_code == 401:
             raise OpenAlexAuthError("OpenAlex rejected the API key")
         if r.status_code >= 300:  # 3xx too: redirects are never followed
-            raise OpenAlexHTTPError(f"OpenAlex {path}: HTTP {r.status_code}")
+            raise OpenAlexHTTPError(
+                f"OpenAlex {path}: HTTP {r.status_code}{_refusal_reason(r, params)}",
+                status=r.status_code,
+            )
         try:
             body = r.json()
         except ValueError:
