@@ -9,12 +9,26 @@ and the parts follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### rp-sdk
+## [0.3.1] - 2026-12-01
 
+Releases `rp-sdk` 0.3.1 and spec 0.3.1. `scholarcore`, `rp-browser` and
+`rp-ui-lib` are unchanged.
+
+### rp-sdk 0.3.1
+
+- The `postgres` extra installs psycopg 3 instead of psycopg2. Postgres URLs
+  must name it: `postgresql+psycopg://`. A bare `postgresql://` URL makes
+  SQLAlchemy look for psycopg2.
 - Added the `tei:` embedding backend and the `[tei]` extra. Its vectors are
   stored as `fastembed:<model>`.
+- Added `set_fastembed_mem_arena` to turn onnxruntime's CPU memory arena off
+  for fastembed models.
 - `same_space` moved to `researcher_profiles.embeddings`.
 - `/match` embeds the query once and answers 503 when the encoder is down.
+- Stores can read many profiles at once (`get_many`), and the service reads
+  each profile once per request.
+- Feed search survives a query OpenAlex refuses: it retries without the type
+  filter, skips a query mode that still fails, and reports what it skipped.
 
 ## [0.3.0] - 2026-11-03
 

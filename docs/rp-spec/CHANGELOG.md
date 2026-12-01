@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.3.1 - 2026-12-01
+
+- Command-line login can ask for scopes other than `profiles:push`:
+  `profiles:read`, `profiles:feed` and `profiles:persona`, space-separated.
+  A server MUST show the person what was asked for and MUST answer an unknown
+  scope with `invalid_scope`. A server MAY support only `profiles:push`.
+- Loopback sign-in takes an optional `resource` (RFC 8707): the server's origin.
+
 ## 0.3.0 - 2026-11-03
 
 - Moved the hosted-service key rules and management API out of the spec.
