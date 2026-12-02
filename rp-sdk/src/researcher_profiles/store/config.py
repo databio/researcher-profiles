@@ -17,6 +17,7 @@ __all__ = [
     "ConfigError",
     "DatabaseUrlNotConfigured",
     "candidate_roots",
+    "redact_database_url",
     "resolve_database_url",
     "resolve_profiles_root",
     "root_source",
@@ -117,3 +118,25 @@ def resolve_database_url(explicit: str | None = None) -> str:
         "  1. --database-url postgresql+psycopg://user@host/db\n"
         f"  2. ${DATABASE_URL_ENV_VAR}"
     )
+
+
+def redact_database_url(url: str) -> str:
+    """``url`` with its password replaced by ``***``, for printing and logging.
+
+    ``postgresql://me:secret@host/db`` -> ``postgresql://me:***@host/db``.
+    A URL with no password comes back unchanged.
+    """
+    from urllib.parse import urlsplit, urlunsplit
+
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    netloc = parts.netloc
+    if "@" not in netloc:
+        return url
+    userinfo, host = netloc.rsplit("@", 1)
+    if ":" not in userinfo:
+        return url
+    user = userinfo.split(":", 1)[0]
+    return urlunsplit(parts._replace(netloc=f"{user}:***@{host}"))

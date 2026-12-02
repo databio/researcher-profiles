@@ -34,6 +34,7 @@ from ..db import (
     ProfileRow,
     content_hash_for,
 )
+from . import sync
 from ._shared import (
     CITATIONS_URL,
     EXPERTISE_URL,
@@ -44,6 +45,7 @@ from ._shared import (
     SUMMARY_SUFFIX,
     _summary_id,
     artifact_rows,
+    list_columns_for,
     render_collection,
 )
 
@@ -621,10 +623,11 @@ class SqlArtifactStorage(ArtifactStorage):
         )
 
     def refresh_derived(self, ctx: WriteContext) -> None:  # noqa: ARG002
-        """Recompute ``content_hash`` inside the unit, before the hooks run.
+        """Recompute ``content_hash`` and the list columns inside the unit, before the hooks run.
 
         The write unit's job, not :meth:`save_document`'s, because a soul-only
-        write changes the digest too.
+        write changes the digest too, and a paper, summary or build-state
+        write changes the counts (``list_columns_for``).
         """
         s = self.session
         if s is None:  # pragma: no cover - only reachable outside a unit
@@ -633,12 +636,21 @@ class SqlArtifactStorage(ArtifactStorage):
         if row is None:
             return
         row.content_hash = content_hash_for(row.document or {}, self.artifact_text(SOUL_URL) or "")
+        for name, value in list_columns_for(s, int(row.profile_id), row.document or {}).items():
+            setattr(row, name, value)
         s.add(row)
         s.flush()
+        # Every public save passes through here: one content mark covers them
+        # all (the change feed's version; see ``store.sql.sync``).
+        sync.mark(s, "profile", row.profile_id, content=True)
 
     def commit(self, ctx: WriteContext) -> None:  # noqa: ARG002
         if self.session is None:  # pragma: no cover
             return
+        if self._profile_id is not None:
+            # A unit that writes parts directly (``write_unit`` and
+            # ``write_artifact``, no public save) skips refresh_derived: mark it here.
+            sync.mark(self.session, "profile", self._profile_id, content=True)
         try:
             self.session.commit()
         finally:

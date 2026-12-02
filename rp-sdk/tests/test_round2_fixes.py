@@ -133,7 +133,11 @@ class TestMatchEvidence:
         store = FilesystemProfileStore(soul_private_root)
         everything = store.match.rank("chromatin", k=1, topk_chunks=1000, normalize=False)
         public = store.match.rank(
-            "chromatin", k=1, topk_chunks=1000, normalize=False, viewer=lambda p: "public"
+            "chromatin",
+            k=1,
+            topk_chunks=1000,
+            normalize=False,
+            viewers=lambda profs: dict.fromkeys((p.slug for p in profs), "public"),
         )
         all_hits = everything[0].evidence.top_chunks
         kept = [h for h in all_hits if (h.source_type, h.source_id) not in _HIDDEN]

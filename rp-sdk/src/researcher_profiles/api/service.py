@@ -11,11 +11,21 @@ check of its own.
 
 from __future__ import annotations
 
+import json
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
+from dataclasses import dataclass, replace
 from typing import Any, Literal, Optional
 
+from .._vendor.snapgate_sync import (
+    Change,
+    ChangesPage,
+    decode_cursor,
+    encode_cursor,
+    normalize_kinds,
+    short_etag,
+)
 from ..errors import Conflict, Forbidden, Invalid, NotFound, Unauthenticated
 from ..models.api import (
     ArtifactTier,
@@ -23,6 +33,7 @@ from ..models.api import (
     FileList,
     Pagination,
     PaperPage,
+    ProfileListEntry,
     ProfileSummary,
     SectionTierReport,
     SeedAddResult,
@@ -42,7 +53,7 @@ from ..privacy import (
 )
 from ..profile.edit import EditError, WorkNotFoundError, paper_version
 from ..schema import PaperRecord, SeedPaperRecord, most_restrictive
-from ..store import ProfileNotFoundError, ProfileStore
+from ..store import ListRow, ProfileNotFoundError, ProfileStore
 from ..utils.paths import STORE_CACHE_DIRNAME
 from ._limits import BATCH_IDS_CAP, PAPERS_LIMIT, clamp
 from ._page_token import decode_token, encode_token
@@ -50,9 +61,10 @@ from ._passages import paper_passages, profile_passages
 from ._projection import (
     _content_hash,
     _is_hard_floor,
-    _profile_summary,
     artifact_visible,
+    row_visible,
     served_document_bytes,
+    summary_from_row,
     withheld,
 )
 from ._records import paper_record_view, paper_row, profile_record, summary_text
@@ -60,7 +72,7 @@ from ._sizes import EXPERTISE_URL, PAPERS_URL, SOUL_URL, SizeIndex, summary_url,
 from ._text import page_text, sections_of
 from .caller import Caller
 from .deps import TierFloor
-from .hooks import Hooks
+from .hooks import Hooks, RowAccess
 from .paging import clamp_note
 
 logger = logging.getLogger(__name__)
@@ -69,6 +81,55 @@ logger = logging.getLogger(__name__)
 def profile_missing(ref: str) -> NotFound:
     """The not-found for "no such profile" and for "not for you": the same sentence."""
     return NotFound(f"profile {ref!r} not found")
+
+
+def etag_for(epoch: str, row: ListRow, access: RowAccess) -> str:
+    """This caller's version of one profile: the one formula every route uses.
+
+    A hash of the store's epoch, the record's content version (its
+    ``content_seq``, or a counterless backend's ``content_token``), and this
+    caller's access to it (viewer tier, floor, what the row declares for it,
+    and the host's opaque ``RowAccess.key``). Computed from the slim row and
+    the host's answer only, never from the document, so it is known before a
+    record is built. If what this caller is served of the record can differ,
+    some input differs.
+    """
+    declared = access.declared
+    if declared is not None:
+        visibility, tiers = declared.visibility, declared.list_tiers
+    else:
+        visibility, tiers = row.visibility, row.list_tiers
+    content = row.content_token if row.content_token is not None else row.content_seq
+    return short_etag(
+        "profile",
+        epoch,
+        row.profile_id if row.profile_id is not None else row.slug,
+        content,
+        access.viewer,
+        access.floor,
+        visibility,
+        json.dumps(dict(tiers), sort_keys=True),
+        access.key,
+    )
+
+
+@dataclass(frozen=True)
+class SyncKind:
+    """One record kind on the change feed (``Service.sync_kinds[name]``).
+
+    ``rows(caller, keys, origin) -> {key: (etag, record)}``: the list row of
+    each key this caller may see now, exactly as the kind's list route
+    returns it; nothing for the rest. ``depends(caller, changed) -> keys``:
+    extra keys of this kind to report because records of other kinds changed
+    (``changed`` is ``{kind: [key]}``), for rows that show another kind's
+    fields. ``removed(caller, keys) -> keys``: the removed keys this caller
+    may be told about by name; default none (the store's reset floor covers
+    the rest).
+    """
+
+    rows: Callable[[Any, list[str], str], Mapping[str, tuple[str, dict]]]
+    depends: Optional[Callable[[Any, Mapping[str, list[str]]], Iterable[str]]] = None
+    removed: Optional[Callable[[Any, list[str]], Iterable[str]]] = None
 
 
 class Service:
@@ -86,6 +147,63 @@ class Service:
         self.graph: Any = None
         #: The temp directory a rootless store is exported to for the graph.
         self.registry_tempdir: Any = None
+        #: The record kinds on the change feed; a host adds its own.
+        self.sync_kinds: dict[str, SyncKind] = {"profile": SyncKind(rows=self._profile_rows)}
+
+    def _profile_rows(
+        self, caller: Caller, keys: list[str], origin: str
+    ) -> dict[str, tuple[str, dict]]:
+        ids = [int(k) for k in keys if str(k).isdigit()]
+        if not ids:
+            return {}
+        return {
+            str(s.profile_id): (s.etag or "", profile_list_entry(origin, s).model_dump(mode="json"))
+            for s in list_profiles(self, caller, profile_ids=ids)
+        }
+
+    def epoch(self) -> str:
+        """The store's epoch, or ``""`` on a backend with no change counter."""
+        st = self.store.sync_state()
+        return st[1] if st is not None else ""
+
+    def fingerprint(self, caller: Caller) -> str:
+        """What this caller's cursors bind to (``hooks.sync_fingerprint``)."""
+        hook = self.hooks.sync_fingerprint
+        if hook is not None:
+            return str(hook(caller))
+        return short_etag(
+            "caller",
+            caller.is_operator,
+            caller.tier,
+            caller.viewer_cap,
+            ",".join(sorted(caller.scopes)),
+        )
+
+    def check(self, caller: Caller, ref: str) -> Optional[tuple[ListRow, RowAccess, str]]:
+        """``(row, access, etag)`` for a profile this caller may see, else ``None``.
+
+        The cheap half of a single read: resolve ``ref`` to a slim row
+        (``store.row_for``, then ``hooks.resolve_ref``), one
+        :meth:`list_access`, the profile gate, the :func:`etag_for`. Never
+        loads the document, so an unchanged record answers ``304`` for a few
+        indexed reads.
+        """
+        store = self.store
+        try:
+            row = store.row_for(ref)
+        except (ProfileNotFoundError, KeyError):
+            hook = self.hooks.resolve_ref
+            alt = hook(store, ref) if hook is not None else None
+            if alt is None:
+                return None
+            try:
+                row = store.row_for(alt)
+            except (ProfileNotFoundError, KeyError):
+                return None
+        acc = self.list_access(caller, [row]).get(row.key)
+        if acc is None or not row_visible(row, acc):
+            return None
+        return row, acc, etag_for(self.epoch(), row, acc)
 
     # -- the hooks, with their defaults ------------------------------------
 
@@ -104,6 +222,59 @@ class Service:
     def floor(self, caller: Caller, prof: Any, slug: Optional[str] = None) -> TierFloor:
         """The host's floor for this profile, and why: never ``None``."""
         return self.hooks.profile_tier_floor(caller, prof, slug) or TierFloor()
+
+    def list_access(self, caller: Caller, rows: Sequence[ListRow]) -> dict[Any, RowAccess]:
+        """``{row.key: RowAccess}`` for many rows: one ``hooks.list_access`` call.
+
+        With no such hook, each row is answered from ``viewer_resolver`` and
+        ``profile_tier_floor``, so rp-sdk alone behaves as before. The preview
+        cap applies to every answer, as in :meth:`viewer`. A row missing from
+        the answer is hidden.
+        """
+        return self._row_access(caller, rows, None)
+
+    def _row_access(
+        self, caller: Caller, rows: Sequence[ListRow], subjects: Optional[dict[Any, Any]]
+    ) -> dict[Any, RowAccess]:
+        """:meth:`list_access`; ``subjects`` (``{row.key: profile}``) are the
+        loaded profiles the per-profile floor hook is handed instead of rows."""
+        hook = self.hooks.list_access
+        if hook is not None:
+            answers = dict(hook(caller, rows))
+        else:
+            answers = {}
+            for row in rows:
+                subject = row if subjects is None else subjects[row.key]
+                answers[row.key] = RowAccess(
+                    viewer=self.hooks.viewer_resolver(caller, row.slug),
+                    floor=self.floor(caller, subject, row.slug).tier,
+                )
+        cap = caller.viewer_cap
+        if cap is None:
+            return answers
+        return {k: replace(a, viewer=narrow_viewer(a.viewer, cap)) for k, a in answers.items()}
+
+    def visible_many(self, caller: Caller, profs: Sequence[Any]) -> list[tuple[bool, ViewerTier]]:
+        """:meth:`visible` for many already loaded profiles, in order: one :meth:`list_access`.
+
+        A walk over many profiles (a batched read, a ranking) asks the host
+        once instead of once per profile. Same fail-closed rule: an object
+        that cannot answer for its own tier is hidden.
+        """
+        rows: list[Optional[ListRow]] = [
+            ListRow.from_profile(p, gate_only=True)
+            if getattr(p, "metadata", None) is not None
+            else None
+            for p in profs
+        ]
+        live = [r for r in rows if r is not None]
+        subjects = {r.key: p for r, p in zip(rows, profs) if r is not None}
+        answers = self._row_access(caller, live, subjects) if live else {}
+        out: list[tuple[bool, ViewerTier]] = []
+        for row in rows:
+            acc = answers.get(row.key) if row is not None else None
+            out.append((False, "public") if acc is None else (row_visible(row, acc), acc.viewer))
+        return out
 
     def proofs(self, rid: str) -> list:
         """The registry-issued proofs for ``rid``; ``[]`` when none or the hook fails.
@@ -194,15 +365,13 @@ class Service:
     ) -> dict[int, tuple[Any, ViewerTier]]:
         """:meth:`read` for many record keys at once: ``{id: (profile, viewer tier)}``.
 
-        One ``store.get_many`` on the caller's store view, then the same gate
-        :meth:`read` applies to each. A missing or hidden id is simply absent.
+        One ``store.get_many`` on the caller's store view, then the gate
+        :meth:`read` applies, for all of them at once (:meth:`visible_many`).
+        A missing or hidden id is simply absent.
         """
-        out: dict[int, tuple[Any, ViewerTier]] = {}
-        for pid, prof in self.store_for(caller).get_many(profile_ids).items():
-            viewer = self._admit_read(caller, prof)
-            if viewer is not None:
-                out[pid] = (prof, viewer)
-        return out
+        loaded = list(self.store_for(caller).get_many(profile_ids).items())
+        gates = self.visible_many(caller, [prof for _pid, prof in loaded])
+        return {pid: (prof, viewer) for (pid, prof), (ok, viewer) in zip(loaded, gates) if ok}
 
     def _admit_read(self, caller: Caller, prof: Any) -> Optional[ViewerTier]:
         """The caller's tier for ``prof`` when the read gate admits it, else ``None``."""
@@ -321,54 +490,184 @@ def list_profiles(
     caller: Caller,
     *,
     rids: Optional[list[str]] = None,
+    profile_ids: Optional[Iterable[int]] = None,
     clinical: Optional[bool] = None,
     affiliation: Optional[str] = None,
 ) -> list[ProfileSummary]:
     """Every profile this caller may see, summarized, in slug order. The one listing walk.
 
+    One slim read of the rows (``store.list_rows``, never a document), one
+    :meth:`Service.list_access` for all of them, then per row the profile gate
+    and :func:`~researcher_profiles.api._projection.summary_from_row`. The cost
+    is a fixed handful of queries however many profiles the store holds.
+
     Filters are exact matches and AND together: ``rids`` (any of these
     identities; a rid that is unknown or not visible is simply absent),
-    ``clinical``, and ``affiliation`` (trimmed, ignoring case). They run on the
-    projected summary, so a section the caller may not see never matches.
+    ``profile_ids`` (these record keys), ``clinical``, and ``affiliation``
+    (trimmed, ignoring case). They run on the projected summary, so a section
+    the caller may not see never matches.
 
-    A profile that fails to load or summarize is logged and counted, never
-    mistaken for a private one; the listing still answers for the rest.
+    Reads the raw store, not ``store_for(caller)``: a host that serves some
+    callers a per-audience view of a profile says what the row declares for
+    that caller through ``RowAccess.declared``.
+
+    A row that fails to summarize is logged and counted, never mistaken for a
+    private one; the listing still answers for the rest.
     """
-    store = service.store_for(caller)
-    if rids is None:
-        slugs = store.list_slugs()
-    else:  # every record about each rid, not only the first
-        slugs = list(dict.fromkeys(ref.slug for rid in rids for ref in store.profiles_about(rid)))
+    rows = service.store.list_rows(rids=rids, profile_ids=profile_ids)
+    access = service.list_access(caller, rows)
+    epoch = service.epoch()
+    hook = service.hooks.list_fields
+    extra: Mapping[Any, dict] = {}
+    if hook is not None and rows:
+        extra = hook(caller, rows, access) or {}
     want_aff = affiliation.strip().casefold() if affiliation is not None else None
     out: list[ProfileSummary] = []
     failed = 0
-    for slug in slugs:
+    for row in rows:
+        acc = access.get(row.key)
         try:
-            prof = store.get(slug)
-        # Boundary: one profile's load; the listing still answers for the rest.
-        except Exception:
-            failed += 1
-            logger.exception("could not load profile %s", slug)
-            continue
-        try:
-            ok, viewer = service.visible(caller, prof, slug)
-            if not ok:
+            if acc is None or not row_visible(row, acc):
                 continue
-            row = _profile_summary(prof, viewer)
-        # Boundary: one profile's summary projection; the listing still answers.
+            summary = summary_from_row(row, acc)
+            summary.profile_id = row.profile_id
+            summary.content_hash = row.content_hash
+            summary.etag = etag_for(epoch, row, acc)
+            for name, value in (extra.get(row.key) or {}).items():
+                setattr(summary, name, value)
+        # Boundary: one row's summary projection; the listing still answers.
         except Exception:
             failed += 1
-            logger.exception("could not summarize profile %s", slug)
+            logger.exception("could not summarize profile %s", row.slug)
             continue
-        if clinical is not None and row.clinical != clinical:
+        if clinical is not None and summary.clinical != clinical:
             continue
-        if want_aff is not None and (row.affiliation or "").strip().casefold() != want_aff:
+        if want_aff is not None and (summary.affiliation or "").strip().casefold() != want_aff:
             continue
-        out.append(row)
+        out.append(summary)
     if failed:
-        logger.warning("listing omitted %d profile(s) that failed to load", failed)
+        logger.warning("listing omitted %d profile(s) that failed to summarize", failed)
     out.sort(key=lambda r: r.slug)
     return out
+
+
+def profile_list_entry(origin: str, summary: ProfileSummary) -> ProfileListEntry:
+    """One ``GET /profiles`` row: the summary plus its content base URL.
+
+    The change feed's ``profile`` rows are built here too, so a feed row and
+    a list row cannot differ.
+    """
+    return ProfileListEntry(
+        url=f"{origin}/api/v1/profiles/{summary.slug}/content/", **summary.model_dump()
+    )
+
+
+#: ``GET /changes``: (default, max) rows per answer.
+CHANGES_LIMIT = (500, 1000)
+
+
+def changes(
+    service: Service,
+    caller: Caller,
+    *,
+    since: Optional[str],
+    kinds: Sequence[str] = (),
+    limit: Optional[int] = None,
+    origin: str = "",
+) -> ChangesPage:
+    """What changed for this caller since a cursor (``GET /api/v1/changes``).
+
+    In order: no ``since``, the current cursor and no rows; a cursor that does
+    not decode, or whose epoch, fingerprint or kinds differ from now, or that
+    is ahead of the store, or that has not delivered the reset floor,
+    ``reset`` with a fresh cursor; a cursor at the store's ``seq``, the same
+    cursor and no rows (one query). Otherwise the records stamped after the
+    cursor, at most the ``seq`` read first (so a write that commits during
+    this call comes next time, never skipped), each evaluated for this caller
+    now: a row when it may see it, a ``removed`` row only where the kind
+    allows naming it, nothing for the rest. A backend with no change counter
+    answers ``reset`` to any ``since``.
+    """
+    default, cap = CHANGES_LIMIT
+    size = clamp(limit, default, cap)
+    known = service.sync_kinds
+    wanted = normalize_kinds(kinds)
+    unknown = [k for k in wanted if k not in known]
+    if unknown:
+        raise Invalid(
+            f"unknown kind(s): {', '.join(unknown)}",
+            code="invalid_argument",
+            valid=sorted(known),
+        )
+    fingerprint = service.fingerprint(caller)
+    store = service.store
+    st = store.sync_state()
+    if st is None:
+        return ChangesPage(
+            cursor=encode_cursor(0, "", fingerprint, wanted), reset=since is not None
+        )
+    seq, epoch, floor = st
+    fresh = encode_cursor(seq, epoch, fingerprint, wanted)
+    if since is None:
+        return ChangesPage(cursor=fresh)
+    cur = decode_cursor(since)
+    if (
+        cur is None
+        or cur.epoch != epoch
+        or cur.fingerprint != fingerprint
+        or cur.kinds != wanted
+        or cur.seq > seq
+        or cur.delivered < floor
+    ):
+        return ChangesPage(cursor=fresh, reset=True)
+    if cur.after is None and cur.seq == seq:
+        return ChangesPage(cursor=since)
+    scope = list(wanted or known)
+    stamped = store.changed_since(cur.seq, cur.after, seq, scope, size + 1)
+    more = len(stamped) > size
+    stamped = stamped[:size]
+    order: list[tuple[str, str]] = []
+    changed: dict[str, list[str]] = {}
+    gone: dict[str, set[str]] = {}
+    for _seq, kind, key, is_gone in stamped:
+        order.append((kind, key))
+        changed.setdefault(kind, []).append(key)
+        if is_gone:
+            gone.setdefault(kind, set()).add(key)
+    for name in scope:
+        kind = known[name]
+        if kind.depends is None:
+            continue
+        for key in kind.depends(caller, changed):
+            if (name, str(key)) not in order:
+                order.append((name, str(key)))
+    rows: dict[tuple[str, str], tuple[str, dict]] = {}
+    named: set[tuple[str, str]] = set()
+    by_kind: dict[str, list[str]] = {}
+    for kind, key in order:
+        by_kind.setdefault(kind, []).append(key)
+    for name, keys in by_kind.items():
+        kind = known[name]
+        dead = [k for k in keys if k in gone.get(name, ())]
+        live = [k for k in keys if k not in gone.get(name, ())]
+        if live:
+            for key, value in (kind.rows(caller, live, origin) or {}).items():
+                rows[(name, str(key))] = value
+        if dead and kind.removed is not None:
+            named.update((name, str(k)) for k in kind.removed(caller, dead))
+    out: list[Change] = []
+    for kind, key in order:
+        if (kind, key) in rows:
+            etag, record = rows[(kind, key)]
+            out.append(Change.row(kind, key, etag, record))
+        elif (kind, key) in named:
+            out.append(Change.gone(kind, key))
+    if more:
+        last = stamped[-1]
+        cursor = encode_cursor(last[0], epoch, fingerprint, wanted, after=(last[1], last[2]))
+    else:
+        cursor = encode_cursor(seq, epoch, fingerprint, wanted)
+    return ChangesPage(cursor=cursor, more=more, changes=out)
 
 
 def list_files(service: Service, caller: Caller, ref: str) -> FileList:
@@ -1223,6 +1522,10 @@ def get_visibility(service: Service, caller: Caller, ref: str) -> VisibilityRepo
 __all__ = [
     "SEED_PAPERS_URL",
     "Service",
+    "SyncKind",
+    "changes",
+    "etag_for",
+    "profile_list_entry",
     "add_seed_papers",
     "add_work",
     "edit_metadata",

@@ -7,7 +7,7 @@ then optional MMR diversification.
 import json
 import logging
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
@@ -99,7 +99,7 @@ class MatchManager:
         topk_chunks: int = 5,
         interests: "Sequence[ResearchInterest] | None" = None,
         topic_alpha: float = 0.2,
-        viewer: Callable[[ResearcherProfile], ViewerTier] | None = None,
+        viewers: Callable[[Sequence[ResearcherProfile]], Mapping[str, ViewerTier]] | None = None,
     ) -> list[Match]:
         """Rank every profile in the store against a free-text query.
 
@@ -115,11 +115,14 @@ class MatchManager:
         declared -1 is dropped. The shared topics are reported in
         ``evidence.matched_topics``.
 
-        ``viewer`` maps a profile to the tier the caller may see of it. When
-        given, chunks above that tier take no part in the score or the
-        evidence: the chunk half of the score, ``top_papers`` and
-        ``top_chunks`` are computed as if those chunks were not indexed.
-        ``None`` (in-process use) scores every chunk.
+        ``viewers`` maps the candidate profiles to the tier the caller may see
+        of each (``{slug: tier}``), asked once per ranking with every
+        candidate, so a host answers for all of them at once. When given,
+        chunks above a profile's tier take no part in its score or evidence:
+        the chunk half of the score, ``top_papers`` and ``top_chunks`` are
+        computed as if those chunks were not indexed. A candidate missing from
+        the answer is scored as the public sees it. ``None`` (in-process use)
+        scores every chunk.
         """
         # Fail loudly up front, not with an empty ranking that reads like "nobody matched".
         require_vector_store(self._store)
@@ -140,18 +143,21 @@ class MatchManager:
         # Per-call memo: topic labels repeat heavily across profiles.
         label_vecs: dict[str, "np.ndarray"] = {}
 
+        survivors = self._survivors(sims, roster, candidate_slugs, prefilter=prefilter, k=k)
+        candidates = [roster.by_slug[slugs[i]] for i in survivors]
+        tiers = viewers(candidates) if viewers is not None else None
         matches = [
             self._match_for(
-                roster.by_slug[slugs[i]],
+                prof,
                 text,
                 qvec,
                 float(sims[i]),
                 label_vecs=label_vecs,
                 topk_chunks=topk_chunks,
                 normalize=normalize,
-                viewer=viewer,
+                tier=None if tiers is None else tiers.get(prof.slug, "public"),
             )
-            for i in self._survivors(sims, roster, candidate_slugs, prefilter=prefilter, k=k)
+            for i, prof in zip(survivors, candidates)
         ]
         if interests:
             matches = self._apply_topic_scores(matches, interests, topic_alpha)
@@ -265,11 +271,14 @@ class MatchManager:
         label_vecs: dict[str, "np.ndarray"],
         topk_chunks: int,
         normalize: bool,
-        viewer: Callable[[ResearcherProfile], ViewerTier] | None = None,
+        tier: ViewerTier | None = None,
     ) -> Match:
-        """Score one surviving profile and gather the evidence behind that score."""
+        """Score one surviving profile and gather the evidence behind that score.
+
+        ``tier`` is the caller's tier for it; ``None`` scores every chunk.
+        """
         try:
-            hits = self._visible_top_hits(prof, text, qvec, topk_chunks, viewer)
+            hits = self._visible_top_hits(prof, text, qvec, topk_chunks, tier)
         except (IndexNotBuiltError, MissingEmbeddingBackendError):
             # No vectors: no chunk evidence, centroid score only.
             hits = []
@@ -298,7 +307,7 @@ class MatchManager:
         text: str,
         qvec,
         k: int,
-        viewer: Callable[[ResearcherProfile], ViewerTier] | None,
+        tier: ViewerTier | None,
     ) -> list:
         """The top ``k`` chunk hits the viewer may see, best first.
 
@@ -319,7 +328,6 @@ class MatchManager:
             and same_space(encoder, index.backend_spec)
             and int(qvec.shape[0]) == int(index.dim)
         )
-        tier = viewer(prof) if viewer is not None else None
         md = getattr(prof, "metadata", None)
         fetch = max(k, 1)
         while True:

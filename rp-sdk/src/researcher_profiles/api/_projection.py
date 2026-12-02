@@ -24,7 +24,7 @@ from ..privacy import (
     project_document,
     tier_allows,
 )
-from ..profile.payloads import metadata_payload_dict, profile_summary_dict
+from ..profile.payloads import metadata_payload_dict
 from ..schema import (
     REGISTRY_ISSUED_PROOF_KINDS,
     ProfileDocument,
@@ -39,9 +39,62 @@ from ..store import ProfileStore
 logger = logging.getLogger(__name__)
 
 
-def _profile_summary(prof, viewer: ViewerTier) -> ProfileSummary:
-    """Validate ``payloads.profile_summary_dict`` (shared with the static publisher) into the wire model."""
-    return ProfileSummary.model_validate(profile_summary_dict(prof, viewer))
+def _declared(row, access):
+    """``(visibility, list_tiers)`` the row declares for this caller."""
+    if access.declared is not None:
+        return access.declared.visibility, access.declared.list_tiers
+    return row.visibility, row.list_tiers
+
+
+def row_visible(row, access) -> bool:
+    """The profile gate for one listed row: the rule ``privacy.profile_visible`` applies.
+
+    The row's (or the host's ``declared``) visibility, narrowed by the floor,
+    against the caller's viewer tier.
+    """
+    visibility, _tiers = _declared(row, access)
+    return tier_allows(access.viewer, most_restrictive(visibility, access.floor))
+
+
+def summary_from_row(row, access) -> ProfileSummary:
+    """The :class:`ProfileSummary` a listed row amounts to for one caller.
+
+    ``row`` is a :class:`~researcher_profiles.store.ListRow`, ``access`` the
+    host's :class:`~researcher_profiles.api.hooks.RowAccess` for it. The same
+    answer ``payloads.profile_summary_dict`` gives for the profile at
+    ``access.viewer``, without the document: ``affiliation`` is withheld when
+    the ``background`` tier exceeds the viewer, and ``clinical`` is set only by
+    a fact whose own tier the viewer may read. ``name``, ``field``, ``level``
+    and the counts belong to no section and show whenever the profile does. A
+    tier the row does not carry reads as ``private``; a ``trials`` tier it
+    does not carry means no trials part.
+    """
+    _visibility, tiers = _declared(row, access)
+    viewer = access.viewer
+
+    def readable(section: str) -> bool:
+        return tier_allows(viewer, tiers.get(section) or "private")
+
+    trials = tiers.get("trials")
+    clinical = (
+        (row.has_therapeutic_areas and readable("clinical"))
+        or (row.has_site_capabilities and readable("site_capabilities"))
+        or (trials is not None and tier_allows(viewer, trials))
+    )
+    paper_count = row.paper_count
+    return ProfileSummary(
+        slug=row.slug,
+        rid=row.rid,
+        name=row.name,
+        level=row.level,
+        affiliation=row.affiliation if readable("background") else None,
+        field=row.field,
+        paper_count=paper_count,
+        summary_count=row.summary_count,
+        fulltext_pct=(100.0 * row.fulltext_count / paper_count) if paper_count else 0.0,
+        contaminated_count=row.contaminated_count,
+        clinical=bool(clinical),
+    )
 
 
 def metadata_payload(

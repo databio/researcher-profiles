@@ -45,6 +45,21 @@ def _isolated_operator_config(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(scope="session", autouse=True)
+def _every_write_marks_its_change():
+    """A write to a watched table with no change mark fails the test
+    (``store.sql.sync.strict``): the whole suite checks no write path forgot
+    to report its change to the change feed."""
+    try:
+        from researcher_profiles.store.sql import sync
+    except ImportError:  # the sql extra is optional
+        yield
+        return
+    sync.strict = True
+    yield
+    sync.strict = False
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _fixture_tree_is_read_only():
     """Fail the session if any test wrote into ``tests/fixtures/`` (inputs, not scratch)."""
     before = tree_digest(FIXTURE_DIR)

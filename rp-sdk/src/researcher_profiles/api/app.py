@@ -33,6 +33,7 @@ from .hooks import Hooks
 
 # Importing the route modules registers their handlers on the routers.
 from .routers import (  # noqa: F401
+    changes,
     edit,
     generative,
     identity,

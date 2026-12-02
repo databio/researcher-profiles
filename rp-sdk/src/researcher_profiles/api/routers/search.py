@@ -135,7 +135,10 @@ def match_profiles(
             normalize=body.normalize,
             interests=interests or None,
             topic_alpha=body.topic_alpha,
-            viewer=lambda prof: service.visible(caller, prof)[1],
+            viewers=lambda profs: {
+                p.slug: viewer
+                for p, (_ok, viewer) in zip(profs, service.visible_many(caller, profs))
+            },
         )
     except _encoder_errors() as e:
         raise _encoder_unavailable(e) from e
@@ -145,10 +148,10 @@ def match_profiles(
         raise HTTPException(status_code=500, detail=f"match failed: {e}") from e
 
     results: list[MatchResult] = []
-    for m in matches:
+    # Naming a hidden profile in a ranking would disclose that it exists.
+    gates = service.visible_many(caller, [m.profile for m in matches])
+    for m, (allowed, _viewer) in zip(matches, gates):
         prof = m.profile
-        # Naming a hidden profile in a ranking would disclose that it exists.
-        allowed, _ = service.visible(caller, prof)
         if not allowed:
             continue
         ev = m.evidence
@@ -157,7 +160,7 @@ def match_profiles(
             top_papers=list(ev.top_papers or []),
             overlapping_topics=list(ev.overlapping_topics or []),
             matched_topics=list(ev.matched_topics or []),
-            # Already filtered to this caller's tier by ``rank(viewer=...)``.
+            # Already filtered to this caller's tier by ``rank(viewers=...)``.
             top_chunks=(
                 [_search_hit_payload(h) for h in ev.top_chunks] if body.include_chunks else []
             ),
@@ -337,9 +340,9 @@ def match_reviewers(
 
     author_descriptors = [a.model_dump() for a in body.author_set]
     results: list[ReviewerMatchResult] = []
-    for m in matches:
+    gates = service.visible_many(caller, [m.profile for m in matches])
+    for m, (allowed, per_profile) in zip(matches, gates):
         prof = m.profile
-        allowed, per_profile = service.visible(caller, prof)
         if not allowed:
             continue
         ev = m.evidence
@@ -347,7 +350,7 @@ def match_reviewers(
             centroid_score=ev.centroid_score,
             top_papers=list(ev.top_papers or []),
             overlapping_topics=list(ev.overlapping_topics or []),
-            # Already filtered to this caller's tier by ``rank(viewer=...)``.
+            # Already filtered to this caller's tier by ``rank(viewers=...)``.
             top_chunks=(
                 [_search_hit_payload(h) for h in ev.top_chunks] if body.include_chunks else []
             ),

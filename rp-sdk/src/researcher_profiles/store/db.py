@@ -16,6 +16,8 @@ The tables:
 - :class:`BuildStateRow`     -> ``rp_build_state``     (not published; droppable)
 - :class:`RidAliasRow`       -> ``rp_rid_aliases``     (retired rid -> its successor rid)
 - :class:`SlugAliasRow`      -> ``rp_slug_aliases``    (retired slug -> a live record)
+- :class:`SyncStateRow`      -> ``rp_sync_state``      (one row: the change counter)
+- :class:`ChangeRow`         -> ``rp_changes``         (each record's latest change stamp)
 
 Identity: ``profile_id``, ``rid`` and ``slug``
 ----------------------------------------------
@@ -41,6 +43,12 @@ the source of truth. Every other column is derived, rebuilt on every write by
 :meth:`ProfileRow.from_document` alone, and never read back into the model.
 The same holds for ``rp_papers.record`` / ``rp_grants.record``.
 
+The exception is :data:`LIST_COLUMNS`: what a listing shows of a profile
+without reading its document or its child rows (counts, two document facts,
+the tiers that govern them). They depend on the child rows too, so
+``store.sql.list_columns_for`` recomputes them inside every write unit, beside
+``content_hash``.
+
 The document is not shredded into columns because the format promises unknown
 terms round-trip untouched (``docs/rp-spec/index.md``). The projections exist
 for querying.
@@ -63,7 +71,16 @@ import json
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Iterator, Optional
 
-from sqlalchemy import DateTime, ForeignKey, Integer, LargeBinary, UniqueConstraint
+from sqlalchemy import (
+    BigInteger,
+    DateTime,
+    ForeignKey,
+    Integer,
+    LargeBinary,
+    UniqueConstraint,
+    false,
+    text,
+)
 from sqlmodel import JSON, Column, Field, SQLModel
 
 from ..schema.jsonld import canonical_dumps
@@ -77,6 +94,7 @@ if TYPE_CHECKING:  # pragma: no cover
 __all__ = [
     "DEFAULT_MANIFEST_SLOT",
     "IDENTITY_COLUMNS",
+    "LIST_COLUMNS",
     "ArtifactRow",
     "BuildStateRow",
     "ChunkVectorRow",
@@ -125,16 +143,30 @@ def content_hash_for(document: dict, soul: str) -> str:
 
 #: The ``rp_profiles`` columns a content write never touches: the record key,
 #: the subject and the handle. :meth:`ProfileRow.take_content` copies every
-#: other column.
+#: other column except :data:`LIST_COLUMNS`.
 IDENTITY_COLUMNS = ("profile_id", "rid", "slug")
+
+#: The ``rp_profiles`` columns a listing reads instead of the document and the
+#: child rows. Written only by ``store.sql.list_columns_for``, inside every
+#: write unit; never by :meth:`ProfileRow.from_document`, which cannot see the
+#: child rows they count.
+LIST_COLUMNS = (
+    "paper_count",
+    "summary_count",
+    "fulltext_count",
+    "contaminated_count",
+    "has_therapeutic_areas",
+    "has_site_capabilities",
+    "list_tiers",
+)
 
 
 class ProfileRow(SQLModel, table=True):
     """A whole profile document. Primary key: ``profile_id``.
 
     ``document`` is the record; every other column except
-    :data:`IDENTITY_COLUMNS` is a projection written only by
-    :meth:`from_document`.
+    :data:`IDENTITY_COLUMNS` and :data:`LIST_COLUMNS` is a projection written
+    only by :meth:`from_document`.
     """
 
     __tablename__ = "rp_profiles"
@@ -220,6 +252,33 @@ class ProfileRow(SQLModel, table=True):
     independence: Optional[str] = None
     first_r01_equivalent_year: Optional[int] = Field(default=None, index=True)
 
+    # list columns (:data:`LIST_COLUMNS`)
+    #
+    # Defined exactly as ``profile.payloads.profile_summary_dict`` computes
+    # them, so a listing built from them equals one built from the profile.
+
+    # Each carries a server default, so a table built from this model matches
+    # one whose columns came from ``ALTER TABLE ... NOT NULL DEFAULT``: a row
+    # inserted without them reads 0 or false.
+
+    #: Works in ``rp_papers``.
+    paper_count: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    #: Works whose ``paper_id`` has a stored summary.
+    summary_count: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    #: Works the build state records as downloaded.
+    fulltext_count: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    #: Works the build state flags as contaminated.
+    contaminated_count: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    #: The document declares therapeutic areas.
+    has_therapeutic_areas: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
+    #: The document's ``site_capabilities`` block has something in it.
+    has_site_capabilities: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
+    #: The effective tiers a listing projects through: ``background`` (it
+    #: governs ``affiliation``), ``clinical``, ``site_capabilities``, and
+    #: ``trials`` (the least restrictive ``trials`` part, ``None`` when there
+    #: is none). A missing tier reads as ``private``.
+    list_tiers: dict = Field(default_factory=dict, sa_column=Column(JSON))
+
     @classmethod
     def from_document(
         cls,
@@ -259,9 +318,10 @@ class ProfileRow(SQLModel, table=True):
         )
 
     def take_content(self, fresh: "ProfileRow") -> None:
-        """Copy every column of ``fresh`` except :data:`IDENTITY_COLUMNS` onto this row."""
+        """Copy every column of ``fresh`` onto this row except
+        :data:`IDENTITY_COLUMNS` and :data:`LIST_COLUMNS`."""
         for name in type(self).model_fields:
-            if name not in IDENTITY_COLUMNS:
+            if name not in IDENTITY_COLUMNS and name not in LIST_COLUMNS:
                 setattr(self, name, getattr(fresh, name))
 
 
@@ -746,6 +806,48 @@ class SlugAliasRow(SQLModel, table=True):
     )
 
 
+class SyncStateRow(SQLModel, table=True):
+    """The store's change counter: one row, written only by ``store.sql.sync``.
+
+    ``seq`` is taken once per committing transaction that changed anything a
+    caller can read; ``epoch`` is a random id, replaced when a database is
+    restored, so a restored counter can never repeat an old version;
+    ``reset_floor`` is the ``seq`` of the last change that may have taken a
+    record away from some caller without naming it.
+    """
+
+    __tablename__ = "rp_sync_state"
+
+    id: int = Field(default=1, primary_key=True, sa_column_kwargs={"autoincrement": False})
+    seq: int = Field(
+        default=0, sa_column=Column(BigInteger, nullable=False, server_default=text("0"))
+    )
+    epoch: str
+    reset_floor: int = Field(
+        default=0, sa_column=Column(BigInteger, nullable=False, server_default=text("0"))
+    )
+
+
+class ChangeRow(SQLModel, table=True):
+    """The latest change stamp of one record: one row per ``(kind, key)``, not a log.
+
+    ``changed_seq`` is the ``seq`` of its last change of any kind;
+    ``content_seq`` of its last content change; ``gone`` says the record no
+    longer exists. A record with no row has not changed since the epoch.
+    Written only by ``store.sql.sync.flush_marks``.
+    """
+
+    __tablename__ = "rp_changes"
+
+    kind: str = Field(primary_key=True)
+    key: str = Field(primary_key=True)
+    changed_seq: int = Field(sa_column=Column(BigInteger, nullable=False, index=True))
+    content_seq: int = Field(
+        default=0, sa_column=Column(BigInteger, nullable=False, server_default=text("0"))
+    )
+    gone: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
+
+
 # ---------------------------------------------------------------------------
 # Engine + session helpers
 #
@@ -761,9 +863,13 @@ def create_all(engine: "Engine") -> None:
     """Create every ``rp_*`` table on ``engine`` if not present.
 
     Fresh-instance convenience only. On a deployed Postgres, column evolution
-    goes through numbered SQL migration files.
+    goes through numbered SQL migration files. Also writes the one
+    ``rp_sync_state`` row when it is missing.
     """
     SQLModel.metadata.create_all(engine)
+    from .sql.sync import ensure_state
+
+    ensure_state(engine)
 
 
 def get_engine(url: Optional[str] = None, *, echo: bool = False) -> "Engine":
