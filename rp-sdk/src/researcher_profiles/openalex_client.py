@@ -21,15 +21,11 @@ error types import on a core-only install.
 
 from __future__ import annotations
 
-import logging
 import re
 import threading
 from typing import Any
 
 OPENALEX_BASE_URL = "https://api.openalex.org"
-
-# httpx logs every request URL at INFO; keep those lines out of service logs.
-logging.getLogger("httpx").setLevel(logging.WARNING)
 
 _FORBIDDEN_PARAMS = {"api_key", "mailto"}
 

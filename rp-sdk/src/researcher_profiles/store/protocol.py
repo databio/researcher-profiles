@@ -134,14 +134,9 @@ class ListRow:
     #: tier. A missing tier reads as ``private``; ``trials`` is ``None`` when
     #: the profile has no ``trials`` part.
     list_tiers: Mapping[str, str | None]
-    #: The ``seq`` of the record's last content change (``rp_changes``); 0
-    #: when it has not changed since the store's epoch, and always 0 on a
-    #: backend with no change counter. Not a ``rp_profiles`` column.
-    content_seq: int = 0
-    #: A backend with no change counter (a directory) puts its own content
-    #: version here: a hash of ``content_hash`` and each manifest file's size
-    #: and modification time. ``None`` on a store with a counter.
-    content_token: str | None = None
+    #: A SQL store's ``rp_profiles.content_token``; a directory store's hash
+    #: of ``content_hash`` and each manifest file's size and modification time.
+    content_token: str = ""
 
     @property
     def key(self) -> "int | str":
@@ -192,7 +187,7 @@ class ListRow:
             date_modified=md.date_modified,
             **profile_counts(prof),
             **list_facts(md),
-            content_token=_content_token(prof, content_hash),
+            content_token=_content_token(prof, content_hash) or "",
         )
 
 
@@ -218,13 +213,8 @@ def _content_token(prof: Any, content_hash: str) -> str | None:
 #: The count fields of :class:`ListRow`.
 COUNT_FIELDS = ("paper_count", "summary_count", "fulltext_count", "contaminated_count")
 
-#: The :class:`ListRow` fields that are not ``rp_profiles`` columns.
-LIST_ROW_EXTRA_FIELDS = ("content_seq", "content_token")
-
-#: Every :class:`ListRow` column field, in order: the columns a listing selects.
-LIST_ROW_FIELDS: tuple[str, ...] = tuple(
-    f.name for f in fields(ListRow) if f.name not in LIST_ROW_EXTRA_FIELDS
-)
+#: Every :class:`ListRow` field, in order: the columns a listing selects.
+LIST_ROW_FIELDS: tuple[str, ...] = tuple(f.name for f in fields(ListRow))
 
 
 @dataclass

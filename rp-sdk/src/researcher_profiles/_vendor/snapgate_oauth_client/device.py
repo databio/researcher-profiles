@@ -2,8 +2,8 @@
 """The device authorization grant (RFC 8628), client side.
 
 Used only when the server's metadata lists ``device_authorization_endpoint``
-(Prosopia does; snapgate apps do not). It prints nothing: the caller shows the
-link and the code.
+(snapgate apps offer it to their native clients; other servers may too). It
+prints nothing: the caller shows the link and the code.
 """
 
 from __future__ import annotations

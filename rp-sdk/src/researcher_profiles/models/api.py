@@ -1061,13 +1061,13 @@ class RiffList(_APIModel):
 
 
 class HealthResponse(_APIModel):
+    """The ``GET /readyz`` body: a status and why, and nothing about the store."""
+
+    #: ``ok``, or ``degraded`` (answered with 503).
     status: str
-    #: A display locator for the store being served: a directory path or a
-    #: database URL.
-    store: str
-    profile_count: int
     #: Set only when ``status`` is degraded: why, e.g. the startup
-    #: query-embedding preflight's exception. See ``app.state.embedding_healthy``.
+    #: query-embedding preflight's exception (``app.state.embedding_healthy``)
+    #: or an unreachable store.
     detail: Optional[str] = None
 
 

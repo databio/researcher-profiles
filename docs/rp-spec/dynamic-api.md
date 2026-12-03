@@ -28,7 +28,7 @@ The dynamic API categorizes routes by authentication requirement:
 
 | Route category | Token required |
 |----------------|----------------|
-| Health check | No |
+| Health checks | No |
 | Read endpoints (list, record, files, papers, summaries, text, passages, content, collection) | No |
 | Search, match, persona, upload, archive, identity resolution | Yes |
 | Owner edit endpoints | Yes (owner-level) |
@@ -57,25 +57,12 @@ its place. The server resolves both to the same profile.
 
 ---
 
-## 4. Health check
+## 4. Health checks
 
-### GET /health
+A server providing the dynamic API MUST expose both, unauthenticated, at the root (outside any versioned prefix).
 
-Liveness probe. Unauthenticated. Lives at the root, outside any versioned
-prefix. A server providing the dynamic API MUST expose this endpoint.
-
-**Response 200:**
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `status` | string | `"ok"`, or `"degraded"` |
-| `store` | string | Display locator for the backing store |
-| `profile_count` | integer | Number of visible profiles |
-| `detail` | string \| null | Set only when degraded: why |
-
-**Response 503:** the same body with `status: "degraded"`, when the server's
-own startup checks (for example a query-embedding preflight) have failed. A
-server MAY never return this.
+- `GET /livez`: liveness. `200 {"status": "alive"}`, answered without touching the store or any other service. For container health checks.
+- `GET /readyz`: readiness. `200 {"status": "ok", "detail": null}`, or `503 {"status": "degraded", "detail": "<why>"}` when a startup check failed or the store is unreachable. The body holds only `status` and `detail`.
 
 ---
 

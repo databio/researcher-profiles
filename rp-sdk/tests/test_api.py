@@ -103,12 +103,12 @@ def _dotted_get(payload, dotted):
 class TestServerCore:
     """The HTTP surface itself: routes, auth, and error mapping."""
 
-    def test_health(self, api_client):
-        r = api_client.get("/health")
+    def test_livez_and_readyz(self, api_client):
+        assert api_client.get("/livez").json() == {"status": "alive"}
+        r = api_client.get("/readyz")
         assert r.status_code == 200
-        j = r.json()
-        assert j["status"] == "ok"
-        assert j["profile_count"] >= 1
+        # Says how it is and nothing else: no store location, no counts.
+        assert r.json() == {"status": "ok", "detail": None}
 
     def test_list_profiles(self, api_client):
         r = api_client.get("/api/v1/profiles")
@@ -261,7 +261,7 @@ class TestServerCore:
         assert c.post("/api/v1/match", json={"query": "x"}).status_code == 401
         # 200, or 503 with no embedding index; never 401 with the token.
         assert c.post("/api/v1/match", json={"query": "x"}, headers=auth).status_code != 401
-        assert c.get("/health").status_code == 200
+        assert c.get("/readyz").status_code == 200
 
     def test_search_endpoint_with_stubbed_index(self, api_client, monkeypatch):
         # Stub the server's chunk search.
@@ -335,14 +335,11 @@ def _login_proofs(doc: dict, key: str = "proof") -> list[dict]:
 
 def _forge_stored_proof(store) -> None:
     """Write a proof with an attacker's issuer into the stored document, as a bad import would."""
-    from researcher_profiles.store.sql import sync
-
     forged = {**_proof().model_dump(mode="json"), "issuer": "https://evil.example"}
     with store.session() as s:
         row = s.get(ProfileRow, store.profile_id_for("ada"))
         row.document = {**row.document, "proof": [forged]}
         s.add(row)
-        sync.mark(s, "profile", row.profile_id, content=True)
         s.commit()
     store.evict("ada")
 
@@ -959,8 +956,8 @@ class TestSeedPaperRoutes:
         assert r.status_code == 400
 
 
-class TestChangeFeed:
-    """The record version and ``GET /changes``: a copy that follows the feed stays exact."""
+class TestRecordVersion:
+    """The record version: every write moves a profile's ``etag``; a lost one never answers 304."""
 
     @pytest.fixture
     def setup(self, tmp_path, empty_sql_store, make_api_client):
@@ -973,27 +970,21 @@ class TestChangeFeed:
         return empty_sql_store, make_api_client(empty_sql_store)
 
     @staticmethod
-    def _row(client, slug):
+    def _row(client, profile_id):
         rows = client.get("/api/v1/profiles").json()["results"]
-        return next((r for r in rows if r["slug"] == slug), None)
-
-    @staticmethod
-    def _poll(client, cursor, **params):
-        r = client.get("/api/v1/changes", params={"since": cursor, **params})
-        assert r.status_code == 200, r.text
-        assert r.headers["Cache-Control"] == "private, no-store"
-        return r.json()
+        return next((r for r in rows if r["profile_id"] == profile_id), None)
 
     @pytest.mark.parametrize(
         "write",
         [
-            lambda p: p.save_summary(p.papers[0].paper_id, "a new summary"),
-            lambda p: p.delete_summary(next(iter(p.summaries))),
-            lambda p: p.save_papers([p.papers[0].model_copy(update={"title": "Renamed"})]),
-            lambda p: p.save_papers(p.papers[1:]),
-            lambda p: p.save_expertise("new expertise"),
-            lambda p: p.save_clinical_expertise("new clinical text"),
-            lambda p: p.save_build_state(p.build_state),
+            lambda _s, p: p.save_summary(p.papers[0].paper_id, "a new summary"),
+            lambda _s, p: p.delete_summary(next(iter(p.summaries))),
+            lambda _s, p: p.save_papers([p.papers[0].model_copy(update={"title": "Renamed"})]),
+            lambda _s, p: p.save_papers(p.papers[1:]),
+            lambda _s, p: p.save_expertise("new expertise"),
+            lambda _s, p: p.save_clinical_expertise("new clinical text"),
+            lambda _s, p: p.save_build_state(p.build_state),
+            lambda store, _p: store.rename("ada", "ada-l"),
         ],
         ids=[
             "summary-new",
@@ -1003,38 +994,15 @@ class TestChangeFeed:
             "expertise",
             "clinical-expertise",
             "build-state",
+            "rename",
         ],
     )
-    def test_every_part_write_moves_the_etag_and_reaches_the_feed(self, setup, write):
+    def test_every_write_moves_the_etag(self, setup, write):
         store, client = setup
-        before = self._row(client, "ada")
-        cursor = client.get("/api/v1/changes").json()["cursor"]
-        write(store.get("ada"))
-        after = self._row(client, "ada")
-        assert after["etag"] != before["etag"]
-        page = self._poll(client, cursor)
-        assert not page["reset"]
-        assert page["changes"] == [
-            {
-                "kind": "profile",
-                "id": str(after["profile_id"]),
-                "etag": after["etag"],
-                "record": after,
-            }
-        ]
-        # Unchanged: the same cursor back, no rows; the other profile's etag held.
-        assert self._poll(client, page["cursor"]) == {
-            "cursor": page["cursor"],
-            "more": False,
-            "reset": False,
-            "changes": [],
-        }
-
-    def test_rename_moves_the_etag(self, setup):
-        store, client = setup
-        before = self._row(client, "ada")
-        store.rename("ada", "ada-l")
-        assert self._row(client, "ada-l")["etag"] != before["etag"]
+        pid = store.profile_id_for("ada")
+        before = self._row(client, pid)
+        write(store, store.get("ada"))
+        assert self._row(client, pid)["etag"] != before["etag"]
 
     @pytest.mark.parametrize(
         "change",
@@ -1044,116 +1012,11 @@ class TestChangeFeed:
         ],
         ids=["delete", "made-private"],
     )
-    def test_a_lost_record_resets_the_copy(self, setup, change):
+    def test_a_lost_profile_never_answers_304(self, setup, change):
         store, client = setup
-        cursor = client.get("/api/v1/changes").json()["cursor"]
-        old = self._row(client, "ada")
+        pid = store.profile_id_for("ada")
+        old = self._row(client, pid)
         change(store)
-        page = self._poll(client, cursor)
-        assert page["reset"] and page["changes"] == []
-        assert self._row(client, "ada") is None
+        assert self._row(client, pid) is None
         r = client.get("/api/v1/profiles/ada", headers={"If-None-Match": f'"{old["etag"]}"'})
         assert r.status_code == 404
-
-    @pytest.mark.parametrize(
-        "cursor",
-        ["garbage", "eyJzIjo5OTk5OSwiZSI6IngiLCJmIjoieSIsImsiOltdfQ"],
-        ids=["undecodable", "other-epoch"],
-    )
-    def test_a_foreign_cursor_resets(self, setup, cursor):
-        _store, client = setup
-        assert self._poll(client, cursor)["reset"] is True
-
-    def test_another_caller_shape_resets(self, setup):
-        """A cursor is bound to who asked: a preview cap is another fingerprint."""
-        _store, client = setup
-        cursor = client.get("/api/v1/changes").json()["cursor"]
-        assert self._poll(client, cursor)["reset"] is False
-        assert self._poll(client, cursor, **{"as": "anonymous"})["reset"] is True
-
-    def test_an_unmarked_write_raises_the_floor(self, setup, monkeypatch):
-        """The safety net: a write path that forgot its mark costs a full read, not a stale copy."""
-        from researcher_profiles.store.db import ProfileRow
-        from researcher_profiles.store.sql import sync
-
-        store, client = setup
-        cursor = client.get("/api/v1/changes").json()["cursor"]
-        monkeypatch.setattr(sync, "strict", False)
-        with store.session() as s:
-            row = s.get(ProfileRow, store.profile_id_for("ada"))
-            row.document = {**row.document, "name": "Ada Changed"}
-            s.add(row)
-            s.commit()
-        assert self._poll(client, cursor)["reset"] is True
-
-    def test_a_new_epoch_resets_every_cursor_and_moves_every_etag(self, setup):
-        """``rp db new-epoch`` after a restore: no client keeps a copy it cannot trust."""
-        store, client = setup
-        cursor = client.get("/api/v1/changes").json()["cursor"]
-        old = self._row(client, "ada")["etag"]
-        store.new_epoch()
-        assert self._poll(client, cursor)["reset"] is True
-        assert self._row(client, "ada")["etag"] != old
-        r = client.get("/api/v1/profiles/ada", headers={"If-None-Match": f'"{old}"'})
-        assert r.status_code == 200
-
-    def test_pruning_a_removal_resets_a_cursor_that_never_saw_it(self, setup):
-        """A forgotten removal can no longer be named, so an older cursor reads again."""
-        from researcher_profiles.store.sql import sync
-
-        store, client = setup
-        early = client.get("/api/v1/changes").json()["cursor"]
-        with store.session() as s:
-            sync.mark(s, "profile", "999", gone=True)  # a removal named on the feed, no floor
-            s.commit()
-        seq = store.sync_state()[0]
-        late = client.get("/api/v1/changes").json()["cursor"]
-        store.get("ada").save_expertise("after the removal")
-        assert self._poll(client, early)["reset"] is False
-        assert store.prune_gone(seq) == 1
-        assert self._poll(client, early)["reset"] is True
-        page = self._poll(client, late)
-        assert not page["reset"] and [c["kind"] for c in page["changes"]] == ["profile"]
-
-    def test_a_feed_cut_by_limit_delivers_every_row_once(self, setup):
-        store, client = setup
-        cursor = client.get("/api/v1/changes").json()["cursor"]
-        store.get("ada").save_expertise("one")
-        store.get("bob").save_expertise("two")
-        seen = []
-        while True:
-            page = self._poll(client, cursor, limit=1)
-            seen += [c["record"]["slug"] for c in page["changes"]]
-            cursor = page["cursor"]
-            if not page["more"]:
-                break
-        assert seen == ["ada", "bob"]
-
-    def test_the_304_reads_no_document(self, setup):
-        from sqlalchemy import event
-
-        store, client = setup
-        etag = client.get("/api/v1/profiles/ada").headers["ETag"]
-        statements: list[str] = []
-
-        def record(_conn, _cursor, statement, *_args):
-            statements.append(statement)
-
-        event.listen(store.engine, "before_cursor_execute", record)
-        try:
-            r = client.get("/api/v1/profiles/ada", headers={"If-None-Match": etag})
-        finally:
-            event.remove(store.engine, "before_cursor_execute", record)
-        assert r.status_code == 304
-        assert statements and not any("document" in s for s in statements)
-
-    def test_the_id_walk_covers_every_row(self, setup):
-        _store, client = setup
-        token, seen = "", []
-        while token is not None:
-            body = client.get(
-                "/api/v1/profiles", params={"page_token": token, "page_size": 1}
-            ).json()
-            seen += [r["profile_id"] for r in body["results"]]
-            token = body["pagination"]["next_page_token"]
-        assert seen == sorted(seen) and len(seen) == 2

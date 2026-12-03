@@ -42,7 +42,7 @@ python -m researcher_profiles.api --profiles-dir /path/to/profiles
 
 If the token is unset or empty, the server runs in open mode and logs a
 warning; every request is accepted. Do not expose an open-mode server to
-untrusted networks. The `/health` route is always unauthenticated.
+untrusted networks. The `/livez` and `/readyz` routes are always unauthenticated.
 
 ## Push a built profile to a server
 

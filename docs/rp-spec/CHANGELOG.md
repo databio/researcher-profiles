@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `GET /health` is replaced by `GET /livez` and `GET /readyz`; the body no longer shows the store location or a count.
+
 ## 0.3.0 - 2026-11-03
 
 - Moved the hosted-service key rules and management API out of the spec.

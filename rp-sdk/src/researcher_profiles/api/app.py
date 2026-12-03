@@ -33,7 +33,6 @@ from .hooks import Hooks
 
 # Importing the route modules registers their handlers on the routers.
 from .routers import (  # noqa: F401
-    changes,
     edit,
     generative,
     identity,
@@ -142,7 +141,7 @@ def create_app(
     # answer "may this credential push at all"; this hook answers "may it push
     # this rid", raising ``HTTPException(403)`` to refuse.
     app.state.push_gate = None
-    # A host's embedding preflight sets this False so ``/health`` answers 503;
+    # A host's embedding preflight sets this False so ``/readyz`` answers 503;
     # otherwise /match would silently return no matches.
     app.state.embedding_healthy = True
     app.state.embedding_health_detail = None
@@ -171,22 +170,30 @@ def create_app(
             response.headers["X-RP-Viewer-Tier"] = str(tier)
         return response
 
-    @app.get("/health", response_model=HealthResponse)
-    def health(response: Response) -> HealthResponse:
-        healthy = getattr(app.state, "embedding_healthy", True)
-        if not healthy:
+    @app.get("/livez")
+    async def livez() -> dict[str, str]:
+        """Liveness: answers whenever the event loop turns, touching no store or I/O.
+        The route for a container check."""
+        return {"status": "alive"}
+
+    @app.get("/readyz", response_model=HealthResponse)
+    def readyz(response: Response) -> HealthResponse:
+        """Readiness: 200 ``ok``, or 503 ``degraded`` with why. Not for a container check."""
+        detail = None
+        engine = getattr(store, "engine", None)
+        if not getattr(app.state, "embedding_healthy", True):
+            detail = getattr(app.state, "embedding_health_detail", None) or "degraded"
+        elif engine is not None:
+            try:
+                with engine.connect() as conn:
+                    conn.exec_driver_sql("SELECT 1")
+            except Exception as e:  # Boundary: any failure means "not ready".
+                detail = f"database unreachable: {type(e).__name__}"
+                logger.warning("readyz: %s", detail)
+        if detail is not None:
             response.status_code = 503
-            return HealthResponse(
-                status="degraded",
-                store=store.location,
-                profile_count=len(store.list_slugs()),
-                detail=getattr(app.state, "embedding_health_detail", None),
-            )
-        return HealthResponse(
-            status="ok",
-            store=store.location,
-            profile_count=len(store.list_slugs()),
-        )
+            return HealthResponse(status="degraded", detail=detail)
+        return HealthResponse(status="ok")
 
     app.include_router(v1_router)
     # Gated by hooks.edit_gate inside the service functions.

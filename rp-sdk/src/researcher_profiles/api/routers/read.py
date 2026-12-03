@@ -12,14 +12,12 @@ from typing import Literal, Optional
 from fastapi import Depends, Query, Request, Response
 
 from ... import __version__
-from ..._vendor.snapgate_sync import etag_matches, quote_etag
 from ...errors import Invalid
 from ...models.api import (
     FileList,
-    Paged,
-    Pagination,
     PaperPage,
     PaperRecordView,
+    ProfileListEntry,
     ProfileRecord,
     SummaryBatch,
     TextPage,
@@ -29,15 +27,18 @@ from ...privacy import ViewerTier
 from ...schema import validate_ref, validate_rid
 from ...schema.jsonld import CONTEXT_URL
 from .. import service as svc
-from .._page_token import decode_token, encode_token
-from .._projection import PUBLIC_DOCUMENT_MAX_AGE, VARY_ON_CREDENTIALS, _http_date
+from .._projection import (
+    PUBLIC_DOCUMENT_MAX_AGE,
+    VARY_ON_CREDENTIALS,
+    _http_date,
+    etag_matches,
+)
 from ..caller import Caller
 from ..deps import get_read_caller, get_service
 from ..paging import (
     PAGE_PARAMS,
     TOKEN_PARAMS,
     PageRequest,
-    clamp_note,
     page_params,
     paginate,
     reject_unknown_params,
@@ -101,70 +102,39 @@ def list_profiles(
     rid: list[str] = Query([]),
     clinical: Optional[bool] = None,
     affiliation: Optional[str] = None,
-    page_token: Optional[str] = None,
 ) -> Response:
-    """The profiles this caller may see: page-based in slug order, or a walk in id order.
+    """The profiles this caller may see, in slug order, page-based.
 
     Returns ``{results: [ProfileListEntry], pagination, note}``. Filters are
     exact and AND together: ``rid`` (repeatable; any of these identities),
     ``clinical`` and ``affiliation`` (trimmed, ignoring case). ``total``
     counts the matches this caller may see. An unknown query parameter is a
     400. To read one profile by ORCID, ``GET /profiles/{orcid}``. Never
-    shared-cached, since membership depends on who asked.
-
-    ``page_token`` (empty to start) walks in ``profile_id`` order instead and
-    answers ``pagination.next_page_token``: a keyset walk never skips an
-    unchanged row when another is removed between pages, so a full read for
-    sync uses it. Every row carries its ``etag``.
+    shared-cached, since membership depends on who asked. Every row carries
+    its ``etag``.
     """
     reject_unknown_params(
-        request,
-        READ_CALLER_PARAMS | PAGE_PARAMS | {"rid", "clinical", "affiliation", "page_token"},
+        request, READ_CALLER_PARAMS | PAGE_PARAMS | {"rid", "clinical", "affiliation"}
     )
-    rids = _rid_filter(rid)
     summaries = svc.list_profiles(
         service,
         caller,
-        rids=rids,
+        rids=_rid_filter(rid),
         clinical=clinical,
         affiliation=affiliation,
     )
     origin = _public_origin(request)
-    if page_token is not None:
-        page = _id_walk(origin, summaries, paging, page_token, rids, clinical, affiliation)
-    else:
-        page = paginate([svc.profile_list_entry(origin, s) for s in summaries], paging)
+    page = paginate(
+        [
+            ProfileListEntry(url=f"{origin}/api/v1/profiles/{s.slug}/content/", **s.model_dump())
+            for s in summaries
+        ],
+        paging,
+    )
     return Response(
         content=page.model_dump_json(),
         media_type="application/json",
         headers={"Cache-Control": "private, no-store", "Vary": VARY_ON_CREDENTIALS},
-    )
-
-
-def _id_walk(origin, summaries, paging, token, rids, clinical, affiliation):
-    """One page of the id-ordered walk over ``summaries``."""
-    filters = {"rid": sorted(rids or []), "clinical": clinical, "affiliation": affiliation}
-    after = -1
-    if token:
-        key = decode_token(token, filters).get("k")
-        if not (isinstance(key, list) and len(key) == 1 and isinstance(key[0], int)):
-            decode_token("", filters)  # raises the page_token_mismatch Invalid
-        after = key[0]
-    walk = sorted(
-        (s for s in summaries if s.profile_id is not None and s.profile_id > after),
-        key=lambda s: s.profile_id,
-    )
-    rows = walk[: paging.page_size]
-    more = len(walk) > paging.page_size
-    return Paged(
-        results=[svc.profile_list_entry(origin, s) for s in rows],
-        pagination=Pagination(
-            page_size=paging.page_size,
-            next_page_token=encode_token({"k": [rows[-1].profile_id]}, filters)
-            if more and rows
-            else None,
-        ),
-        note=clamp_note(paging.asked, paging.page_size),
     )
 
 
@@ -265,7 +235,7 @@ def get_profile_detail(
     headers = {
         "Cache-Control": "private, no-store",
         "Vary": VARY_ON_CREDENTIALS,
-        "ETag": quote_etag(etag),
+        "ETag": f'"{etag}"',
     }
     if etag_matches(request.headers.get("if-none-match"), etag):
         return Response(status_code=304, headers=headers)

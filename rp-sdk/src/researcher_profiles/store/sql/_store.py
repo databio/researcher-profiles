@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 from pydantic import ValidationError
-from sqlalchemy import String, and_, cast, func, or_
+from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
@@ -25,7 +25,6 @@ from ..config import redact_database_url
 from ..db import (
     ArtifactRow,
     BuildStateRow,
-    ChangeRow,
     ChunkVectorRow,
     ExpertiseTopicRow,
     GrantRow,
@@ -35,6 +34,7 @@ from ..db import (
     RidAliasRow,
     SlugAliasRow,
     create_all,
+    new_content_token,
 )
 from ..hooks import _HookedStore
 from ..protocol import (
@@ -46,7 +46,7 @@ from ..protocol import (
     RetiredRidError,
     UploadError,
 )
-from . import _vectors, sync
+from . import _vectors
 from ._shared import (
     RENDERED_URLS,
     _is_memory_sqlite,
@@ -84,9 +84,8 @@ def _as_profile_id(ref: Any) -> Optional[int]:
 
 
 def _list_row(values: Any) -> ListRow:
-    """A :class:`ListRow` from one selected row: :data:`LIST_ROW_FIELDS`, then ``content_seq``."""
+    """A :class:`ListRow` from one selected row of :data:`LIST_ROW_FIELDS`."""
     row = dict(zip(LIST_ROW_FIELDS, values))
-    row["content_seq"] = int(values[len(LIST_ROW_FIELDS)] or 0)
     # A row the backfill has not reached yet: every tier missing (private).
     row["list_tiers"] = dict(row.get("list_tiers") or {})
     return ListRow(**row)
@@ -126,7 +125,7 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
             self.engine = create_engine(engine_or_url, **kwargs)
         else:
             self.engine = engine_or_url
-        # Display only (messages, ``location``, ``/health``): never the password.
+        # Display only (messages, ``location``): never the password.
         engine_url = getattr(self.engine, "url", None)
         if isinstance(engine_or_url, str) or not hasattr(engine_url, "render_as_string"):
             self.url = redact_database_url(str(engine_or_url))
@@ -137,8 +136,6 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         self._live: "weakref.WeakSet[ResearcherProfile]" = weakref.WeakSet()
         self.one_profile_per_rid = one_profile_per_rid
         self._init_hooks()
-        # Change stamps for the change feed, taken at commit (``store.sql.sync``).
-        sync.install(self.engine)
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"SqlProfileStore(url={self.url!r})"
@@ -369,22 +366,11 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         """See :meth:`~researcher_profiles.store.ProfileStore.list_rows`.
 
         One ``SELECT`` of exactly the :class:`ListRow` columns (never
-        ``document``), joined to the record's change stamp for
-        ``content_seq``, in ``IN`` chunks when filtered. ``rids`` follows a
+        ``document``), in ``IN`` chunks when filtered. ``rids`` follows a
         retired rid to its successor, as :meth:`profiles_about` does.
         """
         columns = [getattr(ProfileRow, name) for name in LIST_ROW_FIELDS]
-        base = (
-            select(*columns, func.coalesce(ChangeRow.content_seq, 0))
-            .outerjoin(
-                ChangeRow,
-                and_(
-                    ChangeRow.kind == "profile",
-                    ChangeRow.key == cast(ProfileRow.profile_id, String),
-                ),
-            )
-            .order_by(ProfileRow.slug)
-        )
+        base = select(*columns).order_by(ProfileRow.slug)
         with self.session() as s:
             if rids is not None:
                 targets = self._rid_targets(s, rids)
@@ -402,35 +388,6 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         rows = [_list_row(values) for values in found]
         rows.sort(key=lambda r: r.slug)
         return rows
-
-    def sync_state(self) -> tuple[int, str, int]:
-        """``(seq, epoch, reset_floor)``: one query (``store.sql.sync.state``)."""
-        with self.engine.connect() as conn:
-            return sync.state(conn)
-
-    def changed_since(self, since_seq, after, upto_seq, kinds, limit) -> list:
-        """See :func:`researcher_profiles.store.sql.sync.changed_since`."""
-        with self.engine.connect() as conn:
-            return sync.changed_since(conn, since_seq, after, upto_seq, kinds, limit)
-
-    def stamps(self, kind: str, keys) -> dict[str, tuple[int, int, bool]]:
-        """``{key: (changed_seq, content_seq, gone)}``; see :func:`.sync.stamps`."""
-        with self.engine.connect() as conn:
-            return sync.stamps(conn, kind, keys)
-
-    def prune_gone(self, before_seq: int) -> int:
-        """Forget removed records stamped at or below ``before_seq``; see :func:`.sync.prune_gone`."""
-        with self.session() as s:
-            n = sync.prune_gone(s, before_seq)
-            s.commit()
-        return n
-
-    def new_epoch(self) -> str:
-        """Give the change counter a new epoch (after a restore); see :func:`.sync.rotate_epoch`."""
-        with self.session() as s:
-            epoch = sync.rotate_epoch(s)
-            s.commit()
-        return epoch
 
     def row_for(self, ref: Ref) -> ListRow:
         """See :meth:`~researcher_profiles.store.ProfileStore.row_for`.
@@ -503,9 +460,9 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
                         continue
                     for name, value in list_columns_for(s, profile_id, row.document).items():
                         setattr(row, name, value)
-                    s.add(row)
                     # The list row may now read differently.
-                    sync.mark(s, "profile", profile_id, content=True)
+                    row.content_token = new_content_token()
+                    s.add(row)
                     done += 1
                 s.commit()
         return done
@@ -678,7 +635,6 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
             setattr(target, name, value)
         s.add(target)
         s.flush()
-        sync.mark(s, "profile", profile_id, content=True)
         return profile_id
 
     def import_directory(self, path: str | Path, *, include_binary: bool = False) -> int:
@@ -872,9 +828,6 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
                 if gone is not None:
                     s.delete(gone)
                 s.flush()
-                # The retired record is gone; whoever held it lost it.
-                sync.mark(s, "profile", retired_pid, gone=True)
-                sync.raise_floor(s)
                 row = s.get(ProfileRow, survivor_pid)
             else:
                 row = s.get(ProfileRow, retired_pid)
@@ -1197,10 +1150,10 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
                 s.delete(alias)
                 s.flush()
             row.slug = new_slug
+            row.content_token = new_content_token()
             s.add(row)
             s.flush()
             s.add(SlugAliasRow(old_slug=old, profile_id=row.profile_id))
-            sync.mark(s, "profile", row.profile_id, content=True)
             s.commit()
         self._bump_generation()
 
@@ -1216,8 +1169,6 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
                 s.delete(alias)
             s.flush()
             s.delete(row)
-            sync.mark(s, "profile", profile_id, gone=True)
-            sync.raise_floor(s)
             s.commit()
         self._bump_generation()
         return rid

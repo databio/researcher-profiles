@@ -4,6 +4,7 @@ The public names are re-exported from ``researcher_profiles.api`` so a host
 projects through the same code as the SDK.
 """
 
+import hashlib
 import json
 import logging
 from collections.abc import Sequence
@@ -171,6 +172,26 @@ VARY_ON_CREDENTIALS = "Authorization, Cookie"
 #: Seconds a shared cache may hold the anonymous rendering of a public profile
 #: document. This bounds how long an unpublished profile stays visible in caches.
 PUBLIC_DOCUMENT_MAX_AGE = 60
+
+
+def short_etag(*parts: object) -> str:
+    """A record version: first 20 hex of SHA-256 over ``parts`` joined with NUL.
+
+    ``None`` is written as ``"\\x01"``, so it differs from ``""``.
+    """
+    joined = "\x00".join("\x01" if p is None else str(p) for p in parts)
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:20]
+
+
+def etag_matches(if_none_match: str | None, etag: str | None) -> bool:
+    """Does an ``If-None-Match`` header name ``etag``? Takes a list, ``W/`` and ``*``."""
+    if not if_none_match or not etag:
+        return False
+    for raw in if_none_match.split(","):
+        tag = raw.strip()
+        if tag == "*" or tag.removeprefix("W/").strip('"') == etag:
+            return True
+    return False
 
 
 def _http_date(iso: str | None) -> str | None:

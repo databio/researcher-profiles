@@ -33,8 +33,8 @@ from ..db import (
     PaperRow,
     ProfileRow,
     content_hash_for,
+    new_content_token,
 )
-from . import sync
 from ._shared import (
     CITATIONS_URL,
     EXPERTISE_URL,
@@ -640,17 +640,15 @@ class SqlArtifactStorage(ArtifactStorage):
             setattr(row, name, value)
         s.add(row)
         s.flush()
-        # Every public save passes through here: one content mark covers them
-        # all (the change feed's version; see ``store.sql.sync``).
-        sync.mark(s, "profile", row.profile_id, content=True)
 
     def commit(self, ctx: WriteContext) -> None:  # noqa: ARG002
         if self.session is None:  # pragma: no cover
             return
-        if self._profile_id is not None:
-            # A unit that writes parts directly (``write_unit`` and
-            # ``write_artifact``, no public save) skips refresh_derived: mark it here.
-            sync.mark(self.session, "profile", self._profile_id, content=True)
+        # Every write unit commits here, including those that skip refresh_derived.
+        row = self._get_row(self.session)
+        if row is not None:
+            row.content_token = new_content_token()
+            self.session.add(row)
         try:
             self.session.commit()
         finally:

@@ -13,19 +13,11 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Sequence
 from contextlib import nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from typing import Any, Literal, Optional
 
-from .._vendor.snapgate_sync import (
-    Change,
-    ChangesPage,
-    decode_cursor,
-    encode_cursor,
-    normalize_kinds,
-    short_etag,
-)
 from ..errors import Conflict, Forbidden, Invalid, NotFound, Unauthenticated
 from ..models.api import (
     ArtifactTier,
@@ -33,7 +25,6 @@ from ..models.api import (
     FileList,
     Pagination,
     PaperPage,
-    ProfileListEntry,
     ProfileSummary,
     SectionTierReport,
     SeedAddResult,
@@ -64,6 +55,7 @@ from ._projection import (
     artifact_visible,
     row_visible,
     served_document_bytes,
+    short_etag,
     summary_from_row,
     withheld,
 )
@@ -83,53 +75,31 @@ def profile_missing(ref: str) -> NotFound:
     return NotFound(f"profile {ref!r} not found")
 
 
-def etag_for(epoch: str, row: ListRow, access: RowAccess) -> str:
+def etag_for(row: ListRow, access: RowAccess) -> str:
     """This caller's version of one profile: the one formula every route uses.
 
-    A hash of the store's epoch, the record's content version (its
-    ``content_seq``, or a counterless backend's ``content_token``), and this
-    caller's access to it (viewer tier, floor, what the row declares for it,
-    and the host's opaque ``RowAccess.key``). Computed from the slim row and
-    the host's answer only, never from the document, so it is known before a
-    record is built. If what this caller is served of the record can differ,
-    some input differs.
+    A hash of the record's content version (``row.content_token``, new on
+    every write) and this caller's access to it (viewer tier, floor, what the
+    row declares for it, and the host's opaque ``RowAccess.key``). Computed
+    from the slim row and the host's answer only, never from the document, so
+    it is known before a record is built. If what this caller is served of
+    the record can differ, some input differs.
     """
     declared = access.declared
     if declared is not None:
         visibility, tiers = declared.visibility, declared.list_tiers
     else:
         visibility, tiers = row.visibility, row.list_tiers
-    content = row.content_token if row.content_token is not None else row.content_seq
     return short_etag(
         "profile",
-        epoch,
-        row.profile_id if row.profile_id is not None else row.slug,
-        content,
+        row.key,
+        row.content_token,
         access.viewer,
         access.floor,
         visibility,
         json.dumps(dict(tiers), sort_keys=True),
         access.key,
     )
-
-
-@dataclass(frozen=True)
-class SyncKind:
-    """One record kind on the change feed (``Service.sync_kinds[name]``).
-
-    ``rows(caller, keys, origin) -> {key: (etag, record)}``: the list row of
-    each key this caller may see now, exactly as the kind's list route
-    returns it; nothing for the rest. ``depends(caller, changed) -> keys``:
-    extra keys of this kind to report because records of other kinds changed
-    (``changed`` is ``{kind: [key]}``), for rows that show another kind's
-    fields. ``removed(caller, keys) -> keys``: the removed keys this caller
-    may be told about by name; default none (the store's reset floor covers
-    the rest).
-    """
-
-    rows: Callable[[Any, list[str], str], Mapping[str, tuple[str, dict]]]
-    depends: Optional[Callable[[Any, Mapping[str, list[str]]], Iterable[str]]] = None
-    removed: Optional[Callable[[Any, list[str]], Iterable[str]]] = None
 
 
 class Service:
@@ -147,37 +117,6 @@ class Service:
         self.graph: Any = None
         #: The temp directory a rootless store is exported to for the graph.
         self.registry_tempdir: Any = None
-        #: The record kinds on the change feed; a host adds its own.
-        self.sync_kinds: dict[str, SyncKind] = {"profile": SyncKind(rows=self._profile_rows)}
-
-    def _profile_rows(
-        self, caller: Caller, keys: list[str], origin: str
-    ) -> dict[str, tuple[str, dict]]:
-        ids = [int(k) for k in keys if str(k).isdigit()]
-        if not ids:
-            return {}
-        return {
-            str(s.profile_id): (s.etag or "", profile_list_entry(origin, s).model_dump(mode="json"))
-            for s in list_profiles(self, caller, profile_ids=ids)
-        }
-
-    def epoch(self) -> str:
-        """The store's epoch, or ``""`` on a backend with no change counter."""
-        st = self.store.sync_state()
-        return st[1] if st is not None else ""
-
-    def fingerprint(self, caller: Caller) -> str:
-        """What this caller's cursors bind to (``hooks.sync_fingerprint``)."""
-        hook = self.hooks.sync_fingerprint
-        if hook is not None:
-            return str(hook(caller))
-        return short_etag(
-            "caller",
-            caller.is_operator,
-            caller.tier,
-            caller.viewer_cap,
-            ",".join(sorted(caller.scopes)),
-        )
 
     def check(self, caller: Caller, ref: str) -> Optional[tuple[ListRow, RowAccess, str]]:
         """``(row, access, etag)`` for a profile this caller may see, else ``None``.
@@ -203,7 +142,7 @@ class Service:
         acc = self.list_access(caller, [row]).get(row.key)
         if acc is None or not row_visible(row, acc):
             return None
-        return row, acc, etag_for(self.epoch(), row, acc)
+        return row, acc, etag_for(row, acc)
 
     # -- the hooks, with their defaults ------------------------------------
 
@@ -516,11 +455,6 @@ def list_profiles(
     """
     rows = service.store.list_rows(rids=rids, profile_ids=profile_ids)
     access = service.list_access(caller, rows)
-    epoch = service.epoch()
-    hook = service.hooks.list_fields
-    extra: Mapping[Any, dict] = {}
-    if hook is not None and rows:
-        extra = hook(caller, rows, access) or {}
     want_aff = affiliation.strip().casefold() if affiliation is not None else None
     out: list[ProfileSummary] = []
     failed = 0
@@ -532,9 +466,7 @@ def list_profiles(
             summary = summary_from_row(row, acc)
             summary.profile_id = row.profile_id
             summary.content_hash = row.content_hash
-            summary.etag = etag_for(epoch, row, acc)
-            for name, value in (extra.get(row.key) or {}).items():
-                setattr(summary, name, value)
+            summary.etag = etag_for(row, acc)
         # Boundary: one row's summary projection; the listing still answers.
         except Exception:
             failed += 1
@@ -549,125 +481,6 @@ def list_profiles(
         logger.warning("listing omitted %d profile(s) that failed to summarize", failed)
     out.sort(key=lambda r: r.slug)
     return out
-
-
-def profile_list_entry(origin: str, summary: ProfileSummary) -> ProfileListEntry:
-    """One ``GET /profiles`` row: the summary plus its content base URL.
-
-    The change feed's ``profile`` rows are built here too, so a feed row and
-    a list row cannot differ.
-    """
-    return ProfileListEntry(
-        url=f"{origin}/api/v1/profiles/{summary.slug}/content/", **summary.model_dump()
-    )
-
-
-#: ``GET /changes``: (default, max) rows per answer.
-CHANGES_LIMIT = (500, 1000)
-
-
-def changes(
-    service: Service,
-    caller: Caller,
-    *,
-    since: Optional[str],
-    kinds: Sequence[str] = (),
-    limit: Optional[int] = None,
-    origin: str = "",
-) -> ChangesPage:
-    """What changed for this caller since a cursor (``GET /api/v1/changes``).
-
-    In order: no ``since``, the current cursor and no rows; a cursor that does
-    not decode, or whose epoch, fingerprint or kinds differ from now, or that
-    is ahead of the store, or that has not delivered the reset floor,
-    ``reset`` with a fresh cursor; a cursor at the store's ``seq``, the same
-    cursor and no rows (one query). Otherwise the records stamped after the
-    cursor, at most the ``seq`` read first (so a write that commits during
-    this call comes next time, never skipped), each evaluated for this caller
-    now: a row when it may see it, a ``removed`` row only where the kind
-    allows naming it, nothing for the rest. A backend with no change counter
-    answers ``reset`` to any ``since``.
-    """
-    default, cap = CHANGES_LIMIT
-    size = clamp(limit, default, cap)
-    known = service.sync_kinds
-    wanted = normalize_kinds(kinds)
-    unknown = [k for k in wanted if k not in known]
-    if unknown:
-        raise Invalid(
-            f"unknown kind(s): {', '.join(unknown)}",
-            code="invalid_argument",
-            valid=sorted(known),
-        )
-    fingerprint = service.fingerprint(caller)
-    store = service.store
-    st = store.sync_state()
-    if st is None:
-        return ChangesPage(
-            cursor=encode_cursor(0, "", fingerprint, wanted), reset=since is not None
-        )
-    seq, epoch, floor = st
-    fresh = encode_cursor(seq, epoch, fingerprint, wanted)
-    if since is None:
-        return ChangesPage(cursor=fresh)
-    cur = decode_cursor(since)
-    if (
-        cur is None
-        or cur.epoch != epoch
-        or cur.fingerprint != fingerprint
-        or cur.kinds != wanted
-        or cur.seq > seq
-        or cur.delivered < floor
-    ):
-        return ChangesPage(cursor=fresh, reset=True)
-    if cur.after is None and cur.seq == seq:
-        return ChangesPage(cursor=since)
-    scope = list(wanted or known)
-    stamped = store.changed_since(cur.seq, cur.after, seq, scope, size + 1)
-    more = len(stamped) > size
-    stamped = stamped[:size]
-    order: list[tuple[str, str]] = []
-    changed: dict[str, list[str]] = {}
-    gone: dict[str, set[str]] = {}
-    for _seq, kind, key, is_gone in stamped:
-        order.append((kind, key))
-        changed.setdefault(kind, []).append(key)
-        if is_gone:
-            gone.setdefault(kind, set()).add(key)
-    for name in scope:
-        kind = known[name]
-        if kind.depends is None:
-            continue
-        for key in kind.depends(caller, changed):
-            if (name, str(key)) not in order:
-                order.append((name, str(key)))
-    rows: dict[tuple[str, str], tuple[str, dict]] = {}
-    named: set[tuple[str, str]] = set()
-    by_kind: dict[str, list[str]] = {}
-    for kind, key in order:
-        by_kind.setdefault(kind, []).append(key)
-    for name, keys in by_kind.items():
-        kind = known[name]
-        dead = [k for k in keys if k in gone.get(name, ())]
-        live = [k for k in keys if k not in gone.get(name, ())]
-        if live:
-            for key, value in (kind.rows(caller, live, origin) or {}).items():
-                rows[(name, str(key))] = value
-        if dead and kind.removed is not None:
-            named.update((name, str(k)) for k in kind.removed(caller, dead))
-    out: list[Change] = []
-    for kind, key in order:
-        if (kind, key) in rows:
-            etag, record = rows[(kind, key)]
-            out.append(Change.row(kind, key, etag, record))
-        elif (kind, key) in named:
-            out.append(Change.gone(kind, key))
-    if more:
-        last = stamped[-1]
-        cursor = encode_cursor(last[0], epoch, fingerprint, wanted, after=(last[1], last[2]))
-    else:
-        cursor = encode_cursor(seq, epoch, fingerprint, wanted)
-    return ChangesPage(cursor=cursor, more=more, changes=out)
 
 
 def list_files(service: Service, caller: Caller, ref: str) -> FileList:
@@ -1522,10 +1335,7 @@ def get_visibility(service: Service, caller: Caller, ref: str) -> VisibilityRepo
 __all__ = [
     "SEED_PAPERS_URL",
     "Service",
-    "SyncKind",
-    "changes",
     "etag_for",
-    "profile_list_entry",
     "add_seed_papers",
     "add_work",
     "edit_metadata",

@@ -95,7 +95,7 @@ python -m researcher_profiles.api
 ```
 
 ```bash
-curl http://127.0.0.1:8109/health
+curl http://127.0.0.1:8109/readyz
 curl -H "Authorization: Bearer $RESEARCHER_PROFILES_TOKEN" \
      http://127.0.0.1:8109/api/v1/profiles
 curl -X POST -H "Authorization: Bearer $RESEARCHER_PROFILES_TOKEN" \
@@ -106,7 +106,7 @@ curl -X POST -H "Authorization: Bearer $RESEARCHER_PROFILES_TOKEN" \
 
 `/match` ranks every indexed profile against a free-text query and returns
 `ranked_profiles` and `total_profiles` alongside the matches, so you can tell a
-narrow result from a broken embedding path. `/health` answers `503`
+narrow result from a broken embedding path. `/readyz` answers `503`
 with `status: "degraded"` when the host has flagged the embedding backend as
 unusable; check it before trusting an empty match list. Every endpoint, field,
 and environment variable:

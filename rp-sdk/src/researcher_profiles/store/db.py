@@ -16,8 +16,6 @@ The tables:
 - :class:`BuildStateRow`     -> ``rp_build_state``     (not published; droppable)
 - :class:`RidAliasRow`       -> ``rp_rid_aliases``     (retired rid -> its successor rid)
 - :class:`SlugAliasRow`      -> ``rp_slug_aliases``    (retired slug -> a live record)
-- :class:`SyncStateRow`      -> ``rp_sync_state``      (one row: the change counter)
-- :class:`ChangeRow`         -> ``rp_changes``         (each record's latest change stamp)
 
 Identity: ``profile_id``, ``rid`` and ``slug``
 ----------------------------------------------
@@ -68,19 +66,11 @@ module scope.
 
 import hashlib
 import json
+import secrets
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Iterator, Optional
 
-from sqlalchemy import (
-    BigInteger,
-    DateTime,
-    ForeignKey,
-    Integer,
-    LargeBinary,
-    UniqueConstraint,
-    false,
-    text,
-)
+from sqlalchemy import DateTime, ForeignKey, Integer, LargeBinary, UniqueConstraint, false
 from sqlmodel import JSON, Column, Field, SQLModel
 
 from ..schema.jsonld import canonical_dumps
@@ -141,6 +131,11 @@ def content_hash_for(document: dict, soul: str) -> str:
     return f"sha256:{h.hexdigest()}"
 
 
+def new_content_token() -> str:
+    """A fresh random ``ProfileRow.content_token``."""
+    return secrets.token_hex(8)
+
+
 #: The ``rp_profiles`` columns a content write never touches: the record key,
 #: the subject and the handle. :meth:`ProfileRow.take_content` copies every
 #: other column except :data:`LIST_COLUMNS`.
@@ -185,6 +180,10 @@ class ProfileRow(SQLModel, table=True):
     document: dict = Field(default_factory=dict, sa_column=Column(JSON))
     #: See :func:`content_hash_for`.
     content_hash: str = Field(default="", index=True)
+    #: Changes on every write; the content half of a profile's etag.
+    content_token: str = Field(
+        default_factory=new_content_token, sa_column_kwargs={"server_default": ""}
+    )
 
     # derived projections (rebuilt from ``document`` on every write)
 
@@ -806,48 +805,6 @@ class SlugAliasRow(SQLModel, table=True):
     )
 
 
-class SyncStateRow(SQLModel, table=True):
-    """The store's change counter: one row, written only by ``store.sql.sync``.
-
-    ``seq`` is taken once per committing transaction that changed anything a
-    caller can read; ``epoch`` is a random id, replaced when a database is
-    restored, so a restored counter can never repeat an old version;
-    ``reset_floor`` is the ``seq`` of the last change that may have taken a
-    record away from some caller without naming it.
-    """
-
-    __tablename__ = "rp_sync_state"
-
-    id: int = Field(default=1, primary_key=True, sa_column_kwargs={"autoincrement": False})
-    seq: int = Field(
-        default=0, sa_column=Column(BigInteger, nullable=False, server_default=text("0"))
-    )
-    epoch: str
-    reset_floor: int = Field(
-        default=0, sa_column=Column(BigInteger, nullable=False, server_default=text("0"))
-    )
-
-
-class ChangeRow(SQLModel, table=True):
-    """The latest change stamp of one record: one row per ``(kind, key)``, not a log.
-
-    ``changed_seq`` is the ``seq`` of its last change of any kind;
-    ``content_seq`` of its last content change; ``gone`` says the record no
-    longer exists. A record with no row has not changed since the epoch.
-    Written only by ``store.sql.sync.flush_marks``.
-    """
-
-    __tablename__ = "rp_changes"
-
-    kind: str = Field(primary_key=True)
-    key: str = Field(primary_key=True)
-    changed_seq: int = Field(sa_column=Column(BigInteger, nullable=False, index=True))
-    content_seq: int = Field(
-        default=0, sa_column=Column(BigInteger, nullable=False, server_default=text("0"))
-    )
-    gone: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
-
-
 # ---------------------------------------------------------------------------
 # Engine + session helpers
 #
@@ -863,13 +820,9 @@ def create_all(engine: "Engine") -> None:
     """Create every ``rp_*`` table on ``engine`` if not present.
 
     Fresh-instance convenience only. On a deployed Postgres, column evolution
-    goes through numbered SQL migration files. Also writes the one
-    ``rp_sync_state`` row when it is missing.
+    goes through numbered SQL migration files.
     """
     SQLModel.metadata.create_all(engine)
-    from .sql.sync import ensure_state
-
-    ensure_state(engine)
 
 
 def get_engine(url: Optional[str] = None, *, echo: bool = False) -> "Engine":

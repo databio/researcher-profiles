@@ -498,11 +498,11 @@ class TestCreateAppOverAStore:
 
     def test_the_read_surface_is_backend_agnostic(self, both_stores, make_api_client, jane_doe):
         c = make_api_client(both_stores)
-        body = c.get("/health").json()
-        assert body["store"] == both_stores.location
-        assert body["profile_count"] == 1
+        assert c.get("/readyz").json() == {"status": "ok", "detail": None}
         assert [p["slug"] for p in c.get("/api/v1/profiles").json()["results"]] == ["jane-doe"]
-        assert c.get("/api/v1/profiles/jane-doe").json()["fields"]["name"] == jane_doe.name
+        fields = c.get("/api/v1/profiles/jane-doe").json()["fields"]
+        assert fields["name"] == jane_doe.name
+        assert fields["paper_count"] == len(jane_doe.papers)
         rows = c.get("/api/v1/profiles/jane-doe/papers").json()["results"]
         assert len(rows) == len(jane_doe.papers)
         # Per-caller sizes come out the same from either backend.

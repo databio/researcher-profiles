@@ -704,7 +704,7 @@ class TestListColumns:
             row = s.get(ProfileRow, pid)
             stored = {name: getattr(row, name) for name in LIST_COLUMNS}
             assert stored == list_columns_for(s, pid, row.document)
-        return stored
+        return {**stored, "content_token": row.content_token}
 
     @pytest.mark.parametrize(
         "write",
@@ -734,6 +734,7 @@ class TestListColumns:
         before = self._stored(store, pid)
         pid = write(store, pid, tmp_path)
         after = self._stored(store, pid)
+        assert after.pop("content_token") != before.pop("content_token")
         assert after != before  # the write moved something the listing shows
         # And they agree with what the loaded profile computes for itself.
         prof = store.get(pid)

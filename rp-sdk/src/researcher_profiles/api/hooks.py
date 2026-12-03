@@ -51,18 +51,6 @@ never a ``Request``, so service functions can run them without HTTP.
     Extra top-level fields a host adds to a served profile record
     (``GET /profiles/{slug}``), for example its own key for the record.
     ``None``: none.
-``list_fields(caller, rows, access) -> {row.key: dict}``
-    The list twin of ``record_fields``: extra fields a host adds to each
-    listed profile row (``GET /profiles`` and the change feed), called once
-    per listing with the rows and the ``RowAccess`` answers they were built
-    from. Anything that varies per caller here must also be in
-    ``RowAccess.key``, or the row's ``etag`` would not move with it.
-    ``None``: none.
-``sync_fingerprint(caller) -> str``
-    What the change feed's cursor binds to: everything about the caller,
-    outside any one record, that decides what it may read (its key, its
-    principals, its scopes, a key's cap). A changed fingerprint answers
-    ``reset``. ``None``: operator flag, baseline tier, preview cap, scopes.
 """
 
 from __future__ import annotations
@@ -136,12 +124,6 @@ class Hooks:
     resolve_ref: Optional[Callable[[Any, str], Any]] = None
     #: ``(profile) -> dict``: extra top-level fields for a served profile record.
     record_fields: Optional[Callable[[Any], dict]] = None
-    #: ``(caller, rows, access) -> {row.key: dict}``: extra fields per listed row.
-    list_fields: Optional[
-        Callable[[Caller, "Sequence[ListRow]", Mapping[Any, RowAccess]], Mapping[Any, dict]]
-    ] = None
-    #: ``(caller) -> str``: what a change-feed cursor binds to.
-    sync_fingerprint: Optional[Callable[[Caller], str]] = None
 
 
 __all__ = ["Declared", "Hooks", "RowAccess"]

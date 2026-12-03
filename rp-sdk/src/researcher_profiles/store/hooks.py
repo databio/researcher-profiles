@@ -86,19 +86,6 @@ class _HookedStore:
         rows.sort(key=lambda r: r.slug)
         return rows
 
-    def sync_state(self):
-        """``(seq, epoch, reset_floor)`` of the change counter, or ``None``: this
-        backend has none, so its change feed always answers ``reset``."""
-        return None
-
-    def changed_since(self, since_seq, after, upto_seq, kinds, limit) -> list:  # noqa: ARG002
-        """The change stamps after a position (see ``store.sql.sync.changed_since``)."""
-        return []
-
-    def stamps(self, kind, keys) -> dict:  # noqa: ARG002
-        """``{key: (changed_seq, content_seq, gone)}``: none on a backend with no counter."""
-        return {}
-
     def row_for(self, ref) -> ListRow:
         """See :meth:`~.protocol.ProfileStore.row_for`. Loads the profile."""
         return ListRow.from_profile(self.get(ref))  # type: ignore[attr-defined]

@@ -146,19 +146,6 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
             ),
         )
     )
-    _db_common(
-        add_subcommand(
-            db_sub,
-            "new-epoch",
-            "Give the change feed a new epoch, so every client reads its copy again",
-            "rp db new-epoch",
-            extra=(
-                "Run this after restoring the database from a backup. The restored\n"
-                "change counter can repeat numbers clients already hold; a new epoch\n"
-                "makes every cursor answer reset and every etag change.\n"
-            ),
-        )
-    )
 
 
 def _cmd_graph(args: argparse.Namespace) -> int:
@@ -358,17 +345,6 @@ def _db_rebuild_list_columns(store, url: str, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _db_new_epoch(store, url: str, args: argparse.Namespace) -> int:
-    """Rotate the change feed's epoch (after a restore): every client re-reads."""
-    store.create_all()
-    epoch = store.new_epoch()
-    if args.as_json:
-        print(json.dumps({"database_url": url, "epoch": epoch}, indent=2))
-    else:
-        print(f"new change-feed epoch {epoch} on {url}: every client will read its copy again")
-    return EXIT_OK
-
-
 #: One ``rp db`` subcommand -> the function that runs it against an open store.
 _DB_HANDLERS: dict[str, Callable[..., int]] = {
     "init": _db_init,
@@ -378,7 +354,6 @@ _DB_HANDLERS: dict[str, Callable[..., int]] = {
     "about": _db_about,
     "rm": _db_rm,
     "rebuild-list-columns": _db_rebuild_list_columns,
-    "new-epoch": _db_new_epoch,
 }
 
 

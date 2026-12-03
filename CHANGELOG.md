@@ -15,6 +15,14 @@ and the parts follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stored as `fastembed:<model>`.
 - `same_space` moved to `researcher_profiles.embeddings`.
 - `/match` embeds the query once and answers 503 when the encoder is down.
+- The SQL store keeps list columns so listings never read a document; backfill once with `rp db rebuild-list-columns`.
+- List rows and single reads carry a per-caller `etag`; a matching `If-None-Match` answers 304 before the record loads.
+- `/health` is replaced by `/livez` (touches nothing; for container checks) and `/readyz` (503 when degraded).
+- Importing the OpenAlex client no longer quiets `httpx`.
+
+### rp-browser
+
+- The compliance check reads `/livez` and `/readyz` instead of `/health`.
 
 ## [0.3.0] - 2026-11-03
 
