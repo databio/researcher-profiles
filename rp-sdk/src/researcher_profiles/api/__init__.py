@@ -71,7 +71,8 @@ Read projection
     A ``Hooks`` (see ``api.hooks``). Two request-shaped hooks stay on
     ``app.state`` because they gate the push/search/match plane:
     ``consumer_verifier`` and ``push_gate``. An embedding preflight reports
-    through ``app.state.embedding_healthy`` and ``embedding_health_detail``.
+    through ``app.state.embedding_healthy`` and ``embedding_health_detail``,
+    which ``GET /readyz`` reads (``GET /livez`` reads nothing).
 """
 
 from ._errors import install_service_errors, service_error_response

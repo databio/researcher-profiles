@@ -103,12 +103,12 @@ def _dotted_get(payload, dotted):
 class TestServerCore:
     """The HTTP surface itself: routes, auth, and error mapping."""
 
-    def test_health(self, api_client):
-        r = api_client.get("/health")
+    def test_livez_and_readyz(self, api_client):
+        assert api_client.get("/livez").json() == {"status": "alive"}
+        r = api_client.get("/readyz")
         assert r.status_code == 200
-        j = r.json()
-        assert j["status"] == "ok"
-        assert j["profile_count"] >= 1
+        # Says how it is and nothing else: no store location, no counts.
+        assert r.json() == {"status": "ok", "detail": None}
 
     def test_list_profiles(self, api_client):
         r = api_client.get("/api/v1/profiles")
@@ -173,16 +173,18 @@ class TestServerCore:
         assert "has_part" not in full["fields"]
 
     def test_profile_detail_revalidates_on_its_version(self, api_client):
-        """One stored-column read answers "has it changed?" with a 304."""
+        """The record's ``etag`` is its ``ETag`` (one per caller, both views) and answers 304."""
         r = api_client.get(f"/api/v1/profiles/{SLUG}")
         etag = r.headers["ETag"]
-        assert etag.startswith('W/"')
-        again = api_client.get(f"/api/v1/profiles/{SLUG}", headers={"If-None-Match": etag})
-        assert again.status_code == 304
-        full = api_client.get(
-            f"/api/v1/profiles/{SLUG}", params={"view": "full"}, headers={"If-None-Match": etag}
-        )
-        assert full.status_code == 200
+        assert etag == f'"{r.json()["etag"]}"'
+        row = api_client.get("/api/v1/profiles").json()["results"][0]
+        assert row["etag"] == r.json()["etag"]
+        for view in ("record", "full"):
+            again = api_client.get(
+                f"/api/v1/profiles/{SLUG}", params={"view": view}, headers={"If-None-Match": etag}
+            )
+            assert again.status_code == 304
+            assert again.headers["ETag"] == etag
 
     def test_papers_carry_their_identifiers(self, make_api_client, fixture_profiles_root):
         """DOI / PMID / OpenAlex id / authors survive the wire (they widen no tier: they point at the open record)."""
@@ -259,7 +261,7 @@ class TestServerCore:
         assert c.post("/api/v1/match", json={"query": "x"}).status_code == 401
         # 200, or 503 with no embedding index; never 401 with the token.
         assert c.post("/api/v1/match", json={"query": "x"}, headers=auth).status_code != 401
-        assert c.get("/health").status_code == 200
+        assert c.get("/readyz").status_code == 200
 
     def test_search_endpoint_with_stubbed_index(self, api_client, monkeypatch):
         # Stub the server's chunk search.
@@ -952,3 +954,69 @@ class TestSeedPaperRoutes:
             headers={"Authorization": "Bearer secret-token"},
         )
         assert r.status_code == 400
+
+
+class TestRecordVersion:
+    """The record version: every write moves a profile's ``etag``; a lost one never answers 304."""
+
+    @pytest.fixture
+    def setup(self, tmp_path, empty_sql_store, make_api_client):
+        from .factories import build_profile_dir
+
+        build_profile_dir(tmp_path / "ada", rid="0000-0002-1825-0097", name="Ada")
+        build_profile_dir(tmp_path / "bob", rid="0000-0004-4600-113X", name="Bob")
+        empty_sql_store.import_directory(tmp_path / "ada")
+        empty_sql_store.import_directory(tmp_path / "bob")
+        return empty_sql_store, make_api_client(empty_sql_store)
+
+    @staticmethod
+    def _row(client, profile_id):
+        rows = client.get("/api/v1/profiles").json()["results"]
+        return next((r for r in rows if r["profile_id"] == profile_id), None)
+
+    @pytest.mark.parametrize(
+        "write",
+        [
+            lambda _s, p: p.save_summary(p.papers[0].paper_id, "a new summary"),
+            lambda _s, p: p.delete_summary(next(iter(p.summaries))),
+            lambda _s, p: p.save_papers([p.papers[0].model_copy(update={"title": "Renamed"})]),
+            lambda _s, p: p.save_papers(p.papers[1:]),
+            lambda _s, p: p.save_expertise("new expertise"),
+            lambda _s, p: p.save_clinical_expertise("new clinical text"),
+            lambda _s, p: p.save_build_state(p.build_state),
+            lambda store, _p: store.rename("ada", "ada-l"),
+        ],
+        ids=[
+            "summary-new",
+            "summary-delete",
+            "paper-edit",
+            "paper-remove",
+            "expertise",
+            "clinical-expertise",
+            "build-state",
+            "rename",
+        ],
+    )
+    def test_every_write_moves_the_etag(self, setup, write):
+        store, client = setup
+        pid = store.profile_id_for("ada")
+        before = self._row(client, pid)
+        write(store, store.get("ada"))
+        assert self._row(client, pid)["etag"] != before["etag"]
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            lambda store: store.delete("ada"),
+            lambda store: store.get("ada").edit.set_visibility(profile_visibility="private"),
+        ],
+        ids=["delete", "made-private"],
+    )
+    def test_a_lost_profile_never_answers_304(self, setup, change):
+        store, client = setup
+        pid = store.profile_id_for("ada")
+        old = self._row(client, pid)
+        change(store)
+        assert self._row(client, pid) is None
+        r = client.get("/api/v1/profiles/ada", headers={"If-None-Match": f'"{old["etag"]}"'})
+        assert r.status_code == 404

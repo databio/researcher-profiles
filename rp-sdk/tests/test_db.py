@@ -16,8 +16,10 @@ from researcher_profiles.build_state import BUILD_STATE_PAPER_FIELDS
 from researcher_profiles.errors import ProfileWriteError
 from researcher_profiles.privacy import effective_tiers
 from researcher_profiles.profile import edit
+from researcher_profiles.profile.payloads import list_facts, profile_counts
 from researcher_profiles.schema import PaperRecord, ProfileDocument
 from researcher_profiles.store.db import (
+    LIST_COLUMNS,
     ArtifactRow,
     BuildStateRow,
     ChunkVectorRow,
@@ -31,6 +33,7 @@ from researcher_profiles.store.db import (
     content_hash_for,
 )
 from researcher_profiles.store.sql import SqlProfileStore
+from researcher_profiles.store.sql._shared import list_columns_for
 
 from .factories import build_profile_dir
 
@@ -616,6 +619,129 @@ class TestBuildState:
         assert prof.build_state.papers == {}
 
 
+THREE_PAPERS = [
+    {"paper_id": "p1", "title": "One", "year": 2020},
+    {"paper_id": "p2", "title": "Two", "year": 2021},
+    {"paper_id": "p3", "title": "Three", "year": 2022},
+]
+
+
+def _jane_dir(path: Path) -> Path:
+    """New content for the stored ``jane-doe`` record: other papers, summaries and facts."""
+    return build_profile_dir(
+        path,
+        name="Jane Doe",
+        rid=ADA_ORCID,
+        papers=THREE_PAPERS,
+        summaries={"p2": "Two.\n"},
+        therapeutic_areas=[
+            {"system": "http://snomed.info/sct", "code": "363346000", "label": "Cancer"}
+        ],
+    )
+
+
+def _add_paper(store, pid, _tmp_path):
+    prof = store.get(pid)
+    added = PaperRecord.model_validate({"paper_id": "added2026", "title": "Added", "year": 2026})
+    prof.save_papers([*prof.papers, added])
+    return pid
+
+
+def _remove_paper(store, pid, _tmp_path):
+    prof = store.get(pid)
+    prof.save_papers([p for p in prof.papers if p.paper_id != "doe2016example"])
+    return pid
+
+
+def _save_summary(store, pid, _tmp_path):
+    store.get(pid).save_summary("roe2018toolkit", "A toolkit.\n")
+    return pid
+
+
+def _delete_summary(store, pid, _tmp_path):
+    store.get(pid).delete_summary("doe2019methods")
+    return pid
+
+
+def _save_build_state(store, pid, _tmp_path):
+    prof = store.get(pid)
+    state = prof.build_state
+    state.paper("poe2022survey").status = "downloaded"
+    state.paper("doe2016example").contaminated = True
+    prof.save_build_state(state)
+    return pid
+
+
+def _hide_background(store, pid, _tmp_path):
+    store.get(pid).edit.set_visibility(
+        sections=[{"section": "background", "visibility": "private"}]
+    )
+    return pid
+
+
+def _push_directory(store, _pid, tmp_path):
+    return store.put(ResearcherProfile.from_files(_jane_dir(tmp_path / "push" / "jane-doe")))
+
+
+def _merge(store, _pid, tmp_path):
+    store.create(_doc(LEE_LOCAL, "Lee"), slug="lee")
+    return store.merge_into(
+        "lee",
+        _jane_dir(tmp_path / "stage" / "jane-doe"),
+        survivor_ref="jane-doe",
+        survivor_rid=ADA_ORCID,
+        survivor_slug="jane-doe",
+        build_missing_index=False,
+    ).profile_id
+
+
+class TestListColumns:
+    """The list columns equal a fresh computation after every write path."""
+
+    @staticmethod
+    def _stored(store, pid) -> dict:
+        with store.session() as s:
+            row = s.get(ProfileRow, pid)
+            stored = {name: getattr(row, name) for name in LIST_COLUMNS}
+            assert stored == list_columns_for(s, pid, row.document)
+        return {**stored, "content_token": row.content_token}
+
+    @pytest.mark.parametrize(
+        "write",
+        [
+            _add_paper,
+            _remove_paper,
+            _save_summary,
+            _delete_summary,
+            _save_build_state,
+            _hide_background,
+            _push_directory,
+            _merge,
+        ],
+        ids=[
+            "add-paper",
+            "remove-paper",
+            "save-summary",
+            "delete-summary",
+            "save-build-state",
+            "section-visibility",
+            "directory-push",
+            "merge",
+        ],
+    )
+    def test_every_write_leaves_the_columns_fresh(self, jane_store, tmp_path, write):
+        store, pid = jane_store
+        before = self._stored(store, pid)
+        pid = write(store, pid, tmp_path)
+        after = self._stored(store, pid)
+        assert after.pop("content_token") != before.pop("content_token")
+        assert after != before  # the write moved something the listing shows
+        # And they agree with what the loaded profile computes for itself.
+        prof = store.get(pid)
+        assert {k: after[k] for k in profile_counts(prof)} == profile_counts(prof)
+        assert {k: after[k] for k in list_facts(prof.metadata)} == list_facts(prof.metadata)
+
+
 class TestPrivacy:
     """Tiers on the rows must match what ``privacy.effective_tiers`` computes."""
 
@@ -645,6 +771,30 @@ class TestStoreHelpers:
     def test_content_hash_for_matches_the_filesystem_definition(self, jane_doe):
         document = json.loads((jane_doe.directory / "profile.jsonld").read_text())
         assert content_hash_for(document, jane_doe.soul) == jane_doe.content_hash()
+
+    def test_database_password_is_never_shown(self, tmp_path, monkeypatch, capsys):
+        """Not-found errors, ``location`` and ``rp db`` output never carry the password."""
+        import sqlmodel
+
+        from researcher_profiles.cli import main
+        from researcher_profiles.store.db import create_all
+
+        engine = sqlmodel.create_engine(f"sqlite:///{tmp_path / 'rp.db'}")
+        create_all(engine)
+        monkeypatch.setattr(sqlmodel, "create_engine", lambda *a, **k: engine)
+        url = "postgresql+psycopg://me:s3cret-pw@db.example/rp"
+        store = SqlProfileStore(url)
+        shown = [store.location, repr(store)]
+        for call in (store.get, store.row_for, store.delete):
+            with pytest.raises(Exception) as e:
+                call("nobody")
+            shown.append(str(e.value))
+        for verb in ("rm", "pull"):
+            assert main(["db", verb, "nobody", "--database-url", url]) == 2
+        out = capsys.readouterr()
+        shown += [out.out, out.err]
+        assert not [s for s in shown if "s3cret-pw" in s]
+        assert "me:***@db.example" in out.err
 
 
 class TestReadCost:

@@ -16,9 +16,15 @@ from ..privacy import (
     ViewerTier,
     effective_tiers,
     project_document,
+    section_tiers,
     tier_allows,
 )
-from ..schema import ProfileDocument, strip_registry_issued_proofs
+from ..schema import (
+    _VISIBILITY_ORDER,
+    ProfileDocument,
+    Visibility,
+    strip_registry_issued_proofs,
+)
 from . import ResearcherProfile
 
 
@@ -29,29 +35,9 @@ def profile_summary_dict(prof: ResearcherProfile, viewer: ViewerTier) -> dict[st
     forgotten tier would publish them at every tier.
     """
     md = project_document(prof.metadata, viewer)
-    # A load failure propagates: a corrupt corpus must not look like a healthy
-    # profile with zero papers.
-    papers = prof.papers
-    summaries = prof.summaries
-
-    paper_count = len(papers)
-    summary_count = sum(1 for p in papers if p.paper_id and p.paper_id in summaries)
-
-    # "fulltext" counts downloaded papers, not ``full_text_link`` presence,
-    # which would include links never fetched. Download status and
-    # contamination are build state; without the sidecar both report 0.
-    try:
-        state = prof.build_state
-    except (OSError, pydantic.ValidationError):
-        state = None
-
-    if state is None:
-        fulltext_count = 0
-        contaminated_count = 0
-    else:
-        fulltext_count = sum(1 for p in papers if state.status_of(p.paper_id) == "downloaded")
-        contaminated_count = sum(1 for p in papers if state.is_contaminated(p.paper_id))
-    fulltext_pct = (100.0 * fulltext_count / paper_count) if paper_count else 0.0
+    counts = profile_counts(prof)
+    paper_count = counts["paper_count"]
+    fulltext_pct = (100.0 * counts["fulltext_count"] / paper_count) if paper_count else 0.0
 
     return {
         "slug": prof.slug,
@@ -61,14 +47,69 @@ def profile_summary_dict(prof: ResearcherProfile, viewer: ViewerTier) -> dict[st
         "affiliation": md.affiliation,
         "field": md.field,
         "paper_count": paper_count,
-        "summary_count": summary_count,
+        "summary_count": counts["summary_count"],
         "fulltext_pct": fulltext_pct,
-        "contaminated_count": contaminated_count,
+        "contaminated_count": counts["contaminated_count"],
         # From the projected document, so a withheld Clinical section never
         # shows through as true.
         "clinical": bool(md.therapeutic_areas)
         or _has_site_capabilities(md.site_capabilities)
         or _has_trials_part(prof.metadata, viewer),
+    }
+
+
+def profile_counts(prof: ResearcherProfile) -> dict[str, int]:
+    """A profile's corpus counts: ``paper_count``, ``summary_count``,
+    ``fulltext_count`` and ``contaminated_count``.
+
+    The definitions a summary and a store's list columns share
+    (``store.sql.list_columns_for`` computes the same numbers from rows).
+    """
+    # A load failure propagates: a corrupt corpus must not look like a healthy
+    # profile with zero papers.
+    papers = prof.papers
+    summaries = prof.summaries
+
+    # "fulltext" counts downloaded papers, not ``full_text_link`` presence,
+    # which would include links never fetched. Download status and
+    # contamination are build state; without the sidecar both report 0.
+    try:
+        state = prof.build_state
+    except (OSError, pydantic.ValidationError):
+        state = None
+    return {
+        "paper_count": len(papers),
+        "summary_count": sum(1 for p in papers if p.paper_id and p.paper_id in summaries),
+        "fulltext_count": 0
+        if state is None
+        else sum(1 for p in papers if state.status_of(p.paper_id) == "downloaded"),
+        "contaminated_count": 0
+        if state is None
+        else sum(1 for p in papers if state.is_contaminated(p.paper_id)),
+    }
+
+
+def list_facts(doc: ProfileDocument) -> dict[str, Any]:
+    """What a listing needs of a document to project a summary without it.
+
+    ``has_therapeutic_areas`` and ``has_site_capabilities`` (the two document
+    facts behind ``clinical``), and ``list_tiers``: the effective tier of each
+    thing a summary may withhold. ``background`` governs ``affiliation``;
+    ``clinical`` and ``site_capabilities`` govern those two facts; ``trials``
+    is the least restrictive ``trials`` part, or ``None`` when there is none
+    (or the manifest has a derivation cycle). :func:`profile_summary_dict`
+    reads the same facts off the projected document.
+    """
+    tiers = section_tiers(doc)
+    return {
+        "has_therapeutic_areas": bool(doc.therapeutic_areas),
+        "has_site_capabilities": _has_site_capabilities(doc.site_capabilities),
+        "list_tiers": {
+            "background": tiers["background"],
+            "clinical": tiers["clinical"],
+            "site_capabilities": tiers["site_capabilities"],
+            "trials": _trials_tier(doc),
+        },
     }
 
 
@@ -90,23 +131,29 @@ def _has_site_capabilities(caps: Any) -> bool:
 
 
 def _has_trials_part(doc: ProfileDocument, viewer: ViewerTier) -> bool:
-    """True when ``viewer`` may read a ``trials`` source of ``doc``.
+    """True when ``viewer`` may read a ``trials`` source of ``doc``."""
+    tier = _trials_tier(doc)
+    return tier is not None and tier_allows(viewer, tier)
 
-    Reads the manifest only (never the artifact bytes), through the same
-    effective tiers every file read is checked against.
+
+def _trials_tier(doc: ProfileDocument) -> Visibility | None:
+    """The least restrictive effective tier among ``doc``'s ``trials`` sources.
+
+    ``None`` when there is none. Reads the manifest only (never the artifact
+    bytes), through the same effective tiers every file read is checked
+    against. A viewer may read some ``trials`` source exactly when it may read
+    this tier.
     """
     entries = [p for p in doc.has_part if p.role == "trials"]
     if not entries:
-        return False
+        return None
     try:
         effective = effective_tiers(doc)
     except DerivationCycleError:
         # No effective tier exists for a cycle; withhold rather than guess.
-        return False
-    return any(
-        p.content_url in effective and tier_allows(viewer, effective[p.content_url])
-        for p in entries
-    )
+        return None
+    tiers = [effective[p.content_url] for p in entries if p.content_url in effective]
+    return min(tiers, key=_VISIBILITY_ORDER.index) if tiers else None
 
 
 def metadata_payload_dict(

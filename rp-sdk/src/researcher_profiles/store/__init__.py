@@ -31,6 +31,7 @@ from .files import FilesystemProfileStore
 from .protocol import (
     DuplicateIdentityError,
     IngestResult,
+    ListRow,
     ProfileNotFoundError,
     ProfileRef,
     ProfileStore,
@@ -45,6 +46,7 @@ __all__ = [
     "build_store",
     "HttpProfileStore",
     "IngestResult",
+    "ListRow",
     "ProfileNotFoundError",
     "ProfileRef",
     "ProfileStore",

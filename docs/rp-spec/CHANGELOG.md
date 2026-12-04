@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `GET /health` is replaced by `GET /livez` and `GET /readyz`; the body no longer shows the store location or a count.
+
 ## 0.3.1 - 2026-12-01
 
 - Command-line login can ask for scopes other than `profiles:push`:

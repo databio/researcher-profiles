@@ -41,6 +41,12 @@ the source of truth. Every other column is derived, rebuilt on every write by
 :meth:`ProfileRow.from_document` alone, and never read back into the model.
 The same holds for ``rp_papers.record`` / ``rp_grants.record``.
 
+The exception is :data:`LIST_COLUMNS`: what a listing shows of a profile
+without reading its document or its child rows (counts, two document facts,
+the tiers that govern them). They depend on the child rows too, so
+``store.sql.list_columns_for`` recomputes them inside every write unit, beside
+``content_hash``.
+
 The document is not shredded into columns because the format promises unknown
 terms round-trip untouched (``docs/rp-spec/index.md``). The projections exist
 for querying.
@@ -60,10 +66,11 @@ module scope.
 
 import hashlib
 import json
+import secrets
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Iterator, Optional
 
-from sqlalchemy import DateTime, ForeignKey, Integer, LargeBinary, UniqueConstraint
+from sqlalchemy import DateTime, ForeignKey, Integer, LargeBinary, UniqueConstraint, false
 from sqlmodel import JSON, Column, Field, SQLModel
 
 from ..schema.jsonld import canonical_dumps
@@ -77,6 +84,7 @@ if TYPE_CHECKING:  # pragma: no cover
 __all__ = [
     "DEFAULT_MANIFEST_SLOT",
     "IDENTITY_COLUMNS",
+    "LIST_COLUMNS",
     "ArtifactRow",
     "BuildStateRow",
     "ChunkVectorRow",
@@ -123,18 +131,37 @@ def content_hash_for(document: dict, soul: str) -> str:
     return f"sha256:{h.hexdigest()}"
 
 
+def new_content_token() -> str:
+    """A fresh random ``ProfileRow.content_token``."""
+    return secrets.token_hex(8)
+
+
 #: The ``rp_profiles`` columns a content write never touches: the record key,
 #: the subject and the handle. :meth:`ProfileRow.take_content` copies every
-#: other column.
+#: other column except :data:`LIST_COLUMNS`.
 IDENTITY_COLUMNS = ("profile_id", "rid", "slug")
+
+#: The ``rp_profiles`` columns a listing reads instead of the document and the
+#: child rows. Written only by ``store.sql.list_columns_for``, inside every
+#: write unit; never by :meth:`ProfileRow.from_document`, which cannot see the
+#: child rows they count.
+LIST_COLUMNS = (
+    "paper_count",
+    "summary_count",
+    "fulltext_count",
+    "contaminated_count",
+    "has_therapeutic_areas",
+    "has_site_capabilities",
+    "list_tiers",
+)
 
 
 class ProfileRow(SQLModel, table=True):
     """A whole profile document. Primary key: ``profile_id``.
 
     ``document`` is the record; every other column except
-    :data:`IDENTITY_COLUMNS` is a projection written only by
-    :meth:`from_document`.
+    :data:`IDENTITY_COLUMNS` and :data:`LIST_COLUMNS` is a projection written
+    only by :meth:`from_document`.
     """
 
     __tablename__ = "rp_profiles"
@@ -153,6 +180,10 @@ class ProfileRow(SQLModel, table=True):
     document: dict = Field(default_factory=dict, sa_column=Column(JSON))
     #: See :func:`content_hash_for`.
     content_hash: str = Field(default="", index=True)
+    #: Changes on every write; the content half of a profile's etag.
+    content_token: str = Field(
+        default_factory=new_content_token, sa_column_kwargs={"server_default": ""}
+    )
 
     # derived projections (rebuilt from ``document`` on every write)
 
@@ -220,6 +251,33 @@ class ProfileRow(SQLModel, table=True):
     independence: Optional[str] = None
     first_r01_equivalent_year: Optional[int] = Field(default=None, index=True)
 
+    # list columns (:data:`LIST_COLUMNS`)
+    #
+    # Defined exactly as ``profile.payloads.profile_summary_dict`` computes
+    # them, so a listing built from them equals one built from the profile.
+
+    # Each carries a server default, so a table built from this model matches
+    # one whose columns came from ``ALTER TABLE ... NOT NULL DEFAULT``: a row
+    # inserted without them reads 0 or false.
+
+    #: Works in ``rp_papers``.
+    paper_count: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    #: Works whose ``paper_id`` has a stored summary.
+    summary_count: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    #: Works the build state records as downloaded.
+    fulltext_count: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    #: Works the build state flags as contaminated.
+    contaminated_count: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    #: The document declares therapeutic areas.
+    has_therapeutic_areas: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
+    #: The document's ``site_capabilities`` block has something in it.
+    has_site_capabilities: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
+    #: The effective tiers a listing projects through: ``background`` (it
+    #: governs ``affiliation``), ``clinical``, ``site_capabilities``, and
+    #: ``trials`` (the least restrictive ``trials`` part, ``None`` when there
+    #: is none). A missing tier reads as ``private``.
+    list_tiers: dict = Field(default_factory=dict, sa_column=Column(JSON))
+
     @classmethod
     def from_document(
         cls,
@@ -259,9 +317,10 @@ class ProfileRow(SQLModel, table=True):
         )
 
     def take_content(self, fresh: "ProfileRow") -> None:
-        """Copy every column of ``fresh`` except :data:`IDENTITY_COLUMNS` onto this row."""
+        """Copy every column of ``fresh`` onto this row except
+        :data:`IDENTITY_COLUMNS` and :data:`LIST_COLUMNS`."""
         for name in type(self).model_fields:
-            if name not in IDENTITY_COLUMNS:
+            if name not in IDENTITY_COLUMNS and name not in LIST_COLUMNS:
                 setattr(self, name, getattr(fresh, name))
 
 

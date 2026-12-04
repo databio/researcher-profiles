@@ -21,6 +21,7 @@ from ...schema import ArtifactRef, ProfileDocument
 from ...schema.jsonld import canonical_dumps
 from ...utils.paths import cache_dir
 from .._analytics import _AnalyticsAccessors
+from ..config import redact_database_url
 from ..db import (
     ArtifactRow,
     BuildStateRow,
@@ -33,17 +34,27 @@ from ..db import (
     RidAliasRow,
     SlugAliasRow,
     create_all,
+    new_content_token,
 )
 from ..hooks import _HookedStore
 from ..protocol import (
+    LIST_ROW_FIELDS,
     IngestResult,
+    ListRow,
     ProfileNotFoundError,
     ProfileRef,
     RetiredRidError,
     UploadError,
 )
 from . import _vectors
-from ._shared import RENDERED_URLS, _is_memory_sqlite, _is_text, artifact_rows, render_collection
+from ._shared import (
+    RENDERED_URLS,
+    _is_memory_sqlite,
+    _is_text,
+    artifact_rows,
+    list_columns_for,
+    render_collection,
+)
 from ._storage import SqlArtifactStorage
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -70,6 +81,14 @@ def _as_profile_id(ref: Any) -> Optional[int]:
     if isinstance(ref, str) and ref.startswith("#") and ref[1:].isdigit():
         return int(ref[1:])
     return None
+
+
+def _list_row(values: Any) -> ListRow:
+    """A :class:`ListRow` from one selected row of :data:`LIST_ROW_FIELDS`."""
+    row = dict(zip(LIST_ROW_FIELDS, values))
+    # A row the backfill has not reached yet: every tier missing (private).
+    row["list_tiers"] = dict(row.get("list_tiers") or {})
+    return ListRow(**row)
 
 
 class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
@@ -104,10 +123,14 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
 
                     kwargs["poolclass"] = StaticPool
             self.engine = create_engine(engine_or_url, **kwargs)
-            self.url = engine_or_url
         else:
             self.engine = engine_or_url
-            self.url = str(getattr(engine_or_url, "url", engine_or_url))
+        # Display only (messages, ``location``): never the password.
+        engine_url = getattr(self.engine, "url", None)
+        if isinstance(engine_or_url, str) or not hasattr(engine_url, "render_as_string"):
+            self.url = redact_database_url(str(engine_or_url))
+        else:
+            self.url = engine_url.render_as_string(hide_password=True)
         # Profiles already handed out, held weakly so a later hook reaches
         # them without the store keeping anything alive.
         self._live: "weakref.WeakSet[ResearcherProfile]" = weakref.WeakSet()
@@ -334,6 +357,116 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         with self.session() as s:
             return list(s.exec(select(ProfileRow).order_by(ProfileRow.slug)).all())
 
+    def list_rows(
+        self,
+        *,
+        rids: Optional[Iterable[str]] = None,
+        profile_ids: Optional[Iterable[int]] = None,
+    ) -> list[ListRow]:
+        """See :meth:`~researcher_profiles.store.ProfileStore.list_rows`.
+
+        One ``SELECT`` of exactly the :class:`ListRow` columns (never
+        ``document``), in ``IN`` chunks when filtered. ``rids`` follows a
+        retired rid to its successor, as :meth:`profiles_about` does.
+        """
+        columns = [getattr(ProfileRow, name) for name in LIST_ROW_FIELDS]
+        base = select(*columns).order_by(ProfileRow.slug)
+        with self.session() as s:
+            if rids is not None:
+                targets = self._rid_targets(s, rids)
+                if not targets:
+                    return []
+                base = base.where(ProfileRow.rid.in_(sorted(targets)))
+            if profile_ids is None:
+                found = list(s.exec(base).all())
+            else:
+                ids = sorted({int(i) for i in profile_ids})
+                found = []
+                for start in range(0, len(ids), _IN_CHUNK):
+                    chunk = ids[start : start + _IN_CHUNK]
+                    found.extend(s.exec(base.where(ProfileRow.profile_id.in_(chunk))).all())
+        rows = [_list_row(values) for values in found]
+        rows.sort(key=lambda r: r.slug)
+        return rows
+
+    def row_for(self, ref: Ref) -> ListRow:
+        """See :meth:`~researcher_profiles.store.ProfileStore.row_for`.
+
+        Resolves ``ref`` as :meth:`_row_for` does, selecting ids only, then
+        one :meth:`list_rows` read: never the document.
+        """
+        with self.session() as s:
+            profile_id = self._ref_profile_id(s, ref)
+        rows = self.list_rows(profile_ids=[profile_id]) if profile_id is not None else []
+        if not rows:
+            raise ProfileNotFoundError(f"nothing in {self.url} matches {ref!r}")
+        return rows[0]
+
+    def _ref_profile_id(self, s: Session, ref: Ref) -> Optional[int]:
+        """:meth:`_row_for`'s resolution, reading only key columns."""
+        profile_id = _as_profile_id(ref)
+        if profile_id is not None:
+            return profile_id
+        if not isinstance(ref, str) or not ref:
+            return None
+        found = s.exec(select(ProfileRow.profile_id).where(ProfileRow.slug == ref)).first()
+        if found is not None:
+            return int(found)
+        alias = s.get(SlugAliasRow, ref)
+        if alias is not None:
+            return int(alias.profile_id)
+        if not self.one_profile_per_rid:
+            return None
+        target = self._rid_successor(s, ref) or ref
+        found = s.exec(select(ProfileRow.profile_id).where(ProfileRow.rid == target)).first()
+        return None if found is None else int(found)
+
+    def _rid_targets(self, s: Session, rids: Iterable[str]) -> set[str]:
+        """The rids whose records ``rids`` name: a live rid as is, a retired one
+        as its successor (:meth:`_rid_successor`, for many at once)."""
+        wanted = sorted({r for r in rids if r})
+        live: set[str] = set()
+        for start in range(0, len(wanted), _IN_CHUNK):
+            chunk = wanted[start : start + _IN_CHUNK]
+            live.update(s.exec(select(ProfileRow.rid).where(ProfileRow.rid.in_(chunk))).all())
+        retired = [r for r in wanted if r not in live]
+        successors: set[str] = set()
+        for start in range(0, len(retired), _IN_CHUNK):
+            chunk = retired[start : start + _IN_CHUNK]
+            successors.update(
+                s.exec(
+                    select(RidAliasRow.successor_rid).where(RidAliasRow.old_rid.in_(chunk))
+                ).all()
+            )
+        return live | successors
+
+    def rebuild_list_columns(self, *, batch: int = 200) -> int:
+        """Recompute every profile's list columns from its rows. Returns how many.
+
+        The backfill after the columns were added to an existing database, and
+        the repair if they are ever suspected wrong. Every write keeps them
+        correct on its own (``list_columns_for``), so this is never part of a
+        write. One transaction per ``batch`` profiles; no hook fires, since no
+        content changes.
+        """
+        with self.session() as s:
+            ids = list(s.exec(select(ProfileRow.profile_id).order_by(ProfileRow.profile_id)))
+        done = 0
+        for start in range(0, len(ids), batch):
+            with self.session() as s:
+                for profile_id in ids[start : start + batch]:
+                    row = s.get(ProfileRow, profile_id)
+                    if row is None:  # deleted since the id list was read
+                        continue
+                    for name, value in list_columns_for(s, profile_id, row.document).items():
+                        setattr(row, name, value)
+                    # The list row may now read differently.
+                    row.content_token = new_content_token()
+                    s.add(row)
+                    done += 1
+                s.commit()
+        return done
+
     def get(self, ref: Ref, *, eager: bool = False) -> ResearcherProfile:
         """Load one profile, backed by a :class:`SqlArtifactStorage` over its rows."""
         with self.session() as s:
@@ -494,6 +627,13 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         # Vectors: shredded into queryable rows; see ``_vectors``.
         for vector_row in _vectors.shred_profile(profile_id, profile):
             s.add(vector_row)
+        s.flush()
+
+        # The list columns count the child rows just written.
+        target = live if live is not None else fresh
+        for name, value in list_columns_for(s, profile_id, meta).items():
+            setattr(target, name, value)
+        s.add(target)
         s.flush()
         return profile_id
 
@@ -1010,6 +1150,7 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
                 s.delete(alias)
                 s.flush()
             row.slug = new_slug
+            row.content_token = new_content_token()
             s.add(row)
             s.flush()
             s.add(SlugAliasRow(old_slug=old, profile_id=row.profile_id))

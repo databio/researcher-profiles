@@ -41,7 +41,9 @@ def test_key_goes_in_the_header_and_never_the_url(caplog):
     assert KEY not in str(req.url)
     assert "api_key" not in str(req.url)
     assert "mailto" not in str(req.url)
-    assert not [r for r in caplog.records if r.name.startswith("httpx")]
+    # httpx's request line is kept (no logger is quieted), and never holds the key.
+    httpx_lines = [r.getMessage() for r in caplog.records if r.name.startswith("httpx")]
+    assert httpx_lines and not any(KEY in line for line in httpx_lines)
 
 
 def test_no_key_sends_no_authorization_header():

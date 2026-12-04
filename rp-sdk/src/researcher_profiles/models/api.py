@@ -68,6 +68,8 @@ class ProfileListEntry(_APIModel):
     """
 
     url: str
+    #: The store's record key; stable for the life of the record.
+    profile_id: Optional[int] = None
     slug: str
     rid: Optional[str] = None
     name: str
@@ -82,6 +84,12 @@ class ProfileListEntry(_APIModel):
     #: non-empty site_capabilities block, or a trials source. Computed from the
     #: projected document, so a section the caller may not read never sets it.
     clinical: bool = False
+    #: The edit version token, the same for every caller.
+    content_hash: Optional[str] = None
+    #: This row's version for this caller: it changes whenever what this
+    #: caller is served of the record changes. The ``ETag`` of
+    #: ``GET /profiles/{ref}``.
+    etag: Optional[str] = None
 
 
 class ProfileSummary(_APIModel):
@@ -105,6 +113,11 @@ class ProfileSummary(_APIModel):
     #: non-empty site_capabilities block, or a trials source. Computed from the
     #: projected document, so a section the caller may not read never sets it.
     clinical: bool = False
+    #: The store's record key, or ``None`` on a backend with none.
+    profile_id: Optional[int] = None
+    content_hash: Optional[str] = None
+    #: This caller's version of the record (see ``ProfileListEntry.etag``).
+    etag: Optional[str] = None
 
 
 class ProfileMetadataPayload(_APIModel):
@@ -274,6 +287,9 @@ class ProfileRecord(_APIModel):
     rid: Optional[str] = None
     #: The edit version token (``"sha256:<hex>"`` over document + SOUL).
     content_hash: Optional[str] = None
+    #: This caller's version of the record, the value of the ``ETag`` header:
+    #: it changes whenever what this caller is served of it changes.
+    etag: Optional[str] = None
     view: Literal["record", "full"]
     fields: dict
     parts: ProfileParts
@@ -1045,13 +1061,13 @@ class RiffList(_APIModel):
 
 
 class HealthResponse(_APIModel):
+    """The ``GET /readyz`` body: a status and why, and nothing about the store."""
+
+    #: ``ok``, or ``degraded`` (answered with 503).
     status: str
-    #: A display locator for the store being served: a directory path or a
-    #: database URL.
-    store: str
-    profile_count: int
     #: Set only when ``status`` is degraded: why, e.g. the startup
-    #: query-embedding preflight's exception. See ``app.state.embedding_healthy``.
+    #: query-embedding preflight's exception (``app.state.embedding_healthy``)
+    #: or an unreachable store.
     detail: Optional[str] = None
 
 

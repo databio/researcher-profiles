@@ -134,6 +134,19 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     )
     d_rm.add_argument("ref", help="A slug, a rid, or #<profile_id>")
 
+    _db_common(
+        add_subcommand(
+            db_sub,
+            "rebuild-list-columns",
+            "Recompute every profile's list columns (counts, clinical facts, tiers) from its rows",
+            "rp db rebuild-list-columns",
+            extra=(
+                "Every write keeps these columns correct on its own. Run this once\n"
+                "after adding them to an existing database, or to repair them.\n"
+            ),
+        )
+    )
+
 
 def _cmd_graph(args: argparse.Namespace) -> int:
     """Build the derived profile graph over a store (``graph build``)."""
@@ -322,6 +335,16 @@ def _db_rm(store, url: str, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _db_rebuild_list_columns(store, url: str, args: argparse.Namespace) -> int:
+    """Recompute every profile's list columns from its rows (the backfill and the repair)."""
+    count = store.rebuild_list_columns()
+    if args.as_json:
+        print(json.dumps({"database_url": url, "rebuilt": count}, indent=2))
+    else:
+        print(f"rebuilt the list columns of {count} profile(s) on {url}")
+    return EXIT_OK
+
+
 #: One ``rp db`` subcommand -> the function that runs it against an open store.
 _DB_HANDLERS: dict[str, Callable[..., int]] = {
     "init": _db_init,
@@ -330,6 +353,7 @@ _DB_HANDLERS: dict[str, Callable[..., int]] = {
     "list": _db_list,
     "about": _db_about,
     "rm": _db_rm,
+    "rebuild-list-columns": _db_rebuild_list_columns,
 }
 
 
@@ -338,7 +362,11 @@ def _cmd_db(args: argparse.Namespace) -> int:
 
     Every branch prints which database it acted on.
     """
-    from ..store.config import DatabaseUrlNotConfigured, resolve_database_url
+    from ..store.config import (
+        DatabaseUrlNotConfigured,
+        redact_database_url,
+        resolve_database_url,
+    )
 
     try:
         url = resolve_database_url(args.database_url)
@@ -360,7 +388,8 @@ def _cmd_db(args: argparse.Namespace) -> int:
     if handler is None:
         print(f"rp db: unknown subcommand {args.db_cmd!r}", file=sys.stderr)
         return EXIT_USAGE
-    return handler(SqlProfileStore(url), url, args)
+    # Handlers print which database they acted on: never with its password.
+    return handler(SqlProfileStore(url), redact_database_url(url), args)
 
 
 COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {

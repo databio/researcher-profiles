@@ -5,11 +5,12 @@ The package leaf: imports nothing from its siblings, to avoid a cycle.
 
 from typing import Any, Optional
 
+from pydantic import ValidationError
 from sqlmodel import Session, select
 
 from ...schema.jsonld import canonical_dumps
 from ...schema.manifest import is_text_artifact
-from ..db import ArtifactRow, GrantRow, PaperRow
+from ..db import ArtifactRow, BuildStateRow, GrantRow, PaperRow
 
 #: Manifest addresses whose bytes are regenerated from the relational tables
 #: rather than stored as an artifact body. Their rows carry ``rendered=True``,
@@ -85,3 +86,62 @@ def render_collection(s: Session, profile_id: int, art: ArtifactRow) -> Optional
         return None
     envelope["hasPart"] = records
     return canonical_dumps(envelope)
+
+
+def list_columns_for(s: Session, profile_id: int, document: Any) -> dict[str, Any]:
+    """The list columns (``db.LIST_COLUMNS``) of one profile, as its rows stand on ``s``.
+
+    ``document`` is the profile document (a mapping or a validated
+    ``ProfileDocument``). The numbers are ``payloads.profile_counts`` and
+    ``payloads.list_facts``, computed from rows: one narrow read of the paper
+    ids, one of the artifact addresses (no body), and the build-state row.
+    Called inside every write unit (``SqlArtifactStorage.refresh_derived``)
+    and by every whole-profile write (``SqlProfileStore._write_profile_rows``),
+    so the columns never lag the rows; ``SqlProfileStore.rebuild_list_columns``
+    reruns it for every profile.
+    """
+    from ...build_state import BuildState
+    from ...profile.payloads import list_facts
+    from ...schema import ProfileDocument
+
+    paper_ids = list(s.exec(select(PaperRow.paper_id).where(PaperRow.profile_id == profile_id)))
+    # The rule ``SqlArtifactStorage.load_summaries`` keys summaries by.
+    summary_ids = {
+        sid
+        for row in s.exec(
+            select(ArtifactRow.content_url, ArtifactRow.role, ArtifactRow.paper_id).where(
+                ArtifactRow.profile_id == profile_id
+            )
+        )
+        if (row.role in SUMMARY_ROLES or row.content_url.endswith(SUMMARY_SUFFIX))
+        and (sid := _summary_id(row))
+    }
+    state_row = s.get(BuildStateRow, profile_id)
+    state = None
+    if state_row is not None and state_row.state:
+        try:
+            state = BuildState.model_validate(state_row.state)
+        except ValidationError:
+            state = None  # an unreadable sidecar counts as none, as on load
+    try:
+        doc = (
+            document
+            if isinstance(document, ProfileDocument)
+            else ProfileDocument.model_validate(document or {})
+        )
+        facts = list_facts(doc)
+    except (ValidationError, ValueError):
+        # No readable document yet (a create before its first save): nothing
+        # clinical, and every tier missing, which a listing reads as private.
+        facts = {"has_therapeutic_areas": False, "has_site_capabilities": False, "list_tiers": {}}
+    return {
+        "paper_count": len(paper_ids),
+        "summary_count": sum(1 for pid in paper_ids if pid and pid in summary_ids),
+        "fulltext_count": 0
+        if state is None
+        else sum(1 for pid in paper_ids if state.status_of(pid) == "downloaded"),
+        "contaminated_count": 0
+        if state is None
+        else sum(1 for pid in paper_ids if state.is_contaminated(pid)),
+        **facts,
+    }

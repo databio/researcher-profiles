@@ -1,9 +1,14 @@
 """``_HookedStore``: shared write-hook and write-generation bookkeeping."""
 
+import logging
 from collections.abc import Iterable
+from typing import Optional
 
 from ..profile import ResearcherProfile
 from ..profile.write_unit import WriteHook
+from .protocol import ListRow
+
+logger = logging.getLogger(__name__)
 
 
 class _HookedStore:
@@ -40,6 +45,50 @@ class _HookedStore:
             except KeyError:  # ProfileNotFoundError is a KeyError
                 continue
         return out
+
+    def list_rows(
+        self,
+        *,
+        rids: Optional[Iterable[str]] = None,
+        profile_ids: Optional[Iterable[int]] = None,
+    ) -> list[ListRow]:
+        """See :meth:`~.protocol.ProfileStore.list_rows`. Loads each profile.
+
+        Fine for a directory corpus. A profile that fails to load is logged
+        and left out, never mistaken for an empty one. A backend that keeps
+        the list columns (SQL) overrides this.
+        """
+        if rids is None:
+            slugs = self.list_slugs()  # type: ignore[attr-defined]
+        else:  # every record about each rid, not only the first
+            slugs = list(
+                dict.fromkeys(
+                    ref.slug
+                    for rid in rids
+                    for ref in self.profiles_about(rid)  # type: ignore[attr-defined]
+                )
+            )
+        wanted = None if profile_ids is None else {int(p) for p in profile_ids}
+        rows: list[ListRow] = []
+        failed = 0
+        for slug in slugs:
+            try:
+                row = ListRow.from_profile(self.get(slug))  # type: ignore[attr-defined]
+            # Boundary: one profile's load; the listing still answers for the rest.
+            except Exception:
+                failed += 1
+                logger.exception("could not load profile %s", slug)
+                continue
+            if wanted is None or row.profile_id in wanted:
+                rows.append(row)
+        if failed:
+            logger.warning("listing omitted %d profile(s) that failed to load", failed)
+        rows.sort(key=lambda r: r.slug)
+        return rows
+
+    def row_for(self, ref) -> ListRow:
+        """See :meth:`~.protocol.ProfileStore.row_for`. Loads the profile."""
+        return ListRow.from_profile(self.get(ref))  # type: ignore[attr-defined]
 
     # --- the write generation ------------------------------------------------
 

@@ -270,25 +270,32 @@ export async function dynamicApiChecks(
     emit(c);
   }
 
-  // Health: lives at server root, strip /api/vN suffix
+  // Health: two probes at the server root, strip /api/vN suffix.
   const serverRoot = base.replace(/\/api\/v\d+$/, "");
-  const healthOutcome = await fetchJson<Record<string, unknown>>(
-    `${serverRoot}/health`,
-  );
+  const livez = await fetchJson<Record<string, unknown>>(`${serverRoot}/livez`);
   add({
-    id: "dynamic-health",
-    title: "Health Endpoint",
+    id: "dynamic-livez",
+    title: "Liveness Endpoint",
     severity: "error",
-    passed:
-      healthOutcome.ok &&
-      healthOutcome.value.status === "ok" &&
-      "store" in healthOutcome.value &&
-      "profile_count" in healthOutcome.value,
-    message: healthOutcome.ok
-      ? healthOutcome.value.status === "ok"
-        ? `GET /health returns status "ok", ${healthOutcome.value.profile_count} profiles.`
-        : `GET /health status is "${healthOutcome.value.status}", expected "ok".`
-      : `GET /health failed: ${healthOutcome.ok ? "" : healthOutcome.detail}`,
+    passed: livez.ok && livez.value.status === "alive",
+    message: livez.ok
+      ? livez.value.status === "alive"
+        ? 'GET /livez returns status "alive".'
+        : `GET /livez status is "${String(livez.value.status)}", expected "alive".`
+      : `GET /livez failed: ${livez.detail}`,
+  });
+
+  const readyz = await fetchJson<Record<string, unknown>>(`${serverRoot}/readyz`);
+  add({
+    id: "dynamic-readyz",
+    title: "Readiness Endpoint",
+    severity: "error",
+    passed: readyz.ok && readyz.value.status === "ok",
+    message: readyz.ok
+      ? readyz.value.status === "ok"
+        ? 'GET /readyz returns status "ok".'
+        : `GET /readyz status is "${String(readyz.value.status)}", expected "ok".`
+      : `GET /readyz failed: ${readyz.detail}`,
   });
 
   // GET /profiles: the page-based list envelope {results, pagination}.

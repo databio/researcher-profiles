@@ -9,6 +9,17 @@ and the parts follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### rp-sdk
+
+- The SQL store keeps list columns so listings never read a document; backfill once with `rp db rebuild-list-columns`.
+- List rows and single reads carry a per-caller `etag`; a matching `If-None-Match` answers 304 before the record loads.
+- `/health` is replaced by `/livez` (touches nothing; for container checks) and `/readyz` (503 when degraded).
+- Importing the OpenAlex client no longer quiets `httpx`.
+
+### rp-browser
+
+- The compliance check reads `/livez` and `/readyz` instead of `/health`.
+
 ## [0.3.1] - 2026-12-01
 
 Releases `rp-sdk` 0.3.1 and spec 0.3.1. `scholarcore`, `rp-browser` and

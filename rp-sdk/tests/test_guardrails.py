@@ -292,7 +292,7 @@ _MATCH_PATH_WITHOUT_SKLEARN = (
     "assert 'scipy' not in sys.modules, 'scipy was imported by the match path'\n"
 )
 
-# In tei: mode (prosopia and winnow on a small host) no local model library may load, whatever
+# In tei: mode (a host app on a small server) no local model library may load, whatever
 # is installed for rollback: the query, a flat index labelled fastembed:, and the API's
 # encoder all go to the TEI server. The transport is an inline httpx.MockTransport.
 _TEI_MODE_IS_REMOTE_ONLY = (

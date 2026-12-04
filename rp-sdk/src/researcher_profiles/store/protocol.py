@@ -1,10 +1,10 @@
 """The store contract (:class:`ProfileStore`, :class:`VectorStore`) and the
 value and error types that cross it."""
 
-from collections.abc import Iterable
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Optional, Protocol, runtime_checkable
 
 from ..errors import ProfileError, ProfileWriteError
 from ..profile import ResearcherProfile
@@ -98,6 +98,123 @@ class ProfileRef:
     def ref(self) -> "int | str":
         """What to pass to ``store.get``: the record key when there is one."""
         return self.profile_id if self.profile_id is not None else self.slug
+
+
+@dataclass(frozen=True)
+class ListRow:
+    """One profile as a listing reads it: never its document or its child rows.
+
+    Identity and display fields, plus the list columns a store keeps correct
+    on every write: corpus counts, the two document facts behind ``clinical``
+    and the effective tiers a summary projects through (``list_tiers``; see
+    :func:`researcher_profiles.profile.payloads.list_facts`). The fields are
+    the column list: a SQL store selects exactly these ``rp_profiles``
+    columns, so a field added here is a column every backend must provide.
+    """
+
+    #: The store's record key, or ``None`` on a backend that has none.
+    profile_id: int | None
+    rid: str
+    slug: str
+    name: str
+    level: str
+    affiliation: str | None
+    field: str | None
+    #: The profile-level default tier the document declares.
+    visibility: str
+    content_hash: str
+    date_modified: str | None
+    paper_count: int
+    summary_count: int
+    fulltext_count: int
+    contaminated_count: int
+    has_therapeutic_areas: bool
+    has_site_capabilities: bool
+    #: ``{background, clinical, site_capabilities, trials}`` -> effective
+    #: tier. A missing tier reads as ``private``; ``trials`` is ``None`` when
+    #: the profile has no ``trials`` part.
+    list_tiers: Mapping[str, str | None]
+    #: A SQL store's ``rp_profiles.content_token``; a directory store's hash
+    #: of ``content_hash`` and each manifest file's size and modification time.
+    content_token: str = ""
+
+    @property
+    def key(self) -> "int | str":
+        """What a host's ``list_access`` answer is keyed by: the record key, else the slug."""
+        return self.profile_id if self.profile_id is not None else self.slug
+
+    @classmethod
+    def from_profile(cls, prof: Any, *, gate_only: bool = False) -> "ListRow":
+        """The row a loaded profile amounts to.
+
+        ``gate_only`` reads only what the profile gate and a host's
+        ``list_access`` read (identity and ``visibility``; everything else is
+        empty), so gating many already loaded profiles reads no child rows
+        and accepts any object that answers for its own ``visibility``. Such
+        a row is for ``Service.visible_many``, never for a summary.
+        """
+        from ..profile.payloads import list_facts, profile_counts
+
+        md = prof.metadata
+        if gate_only:
+            return cls(
+                profile_id=getattr(prof, "profile_id", None),
+                rid=getattr(md, "rid", None) or "",
+                slug=prof.slug,
+                name=getattr(md, "name", None) or "",
+                level="",
+                affiliation=None,
+                field=None,
+                visibility=str(md.visibility),
+                content_hash="",
+                date_modified=None,
+                **dict.fromkeys(COUNT_FIELDS, 0),
+                has_therapeutic_areas=False,
+                has_site_capabilities=False,
+                list_tiers={},
+            )
+        content_hash = prof.content_hash()
+        return cls(
+            profile_id=getattr(prof, "profile_id", None),
+            rid=md.rid,
+            slug=prof.slug,
+            name=md.name,
+            level=str(md.level),
+            affiliation=md.affiliation,
+            field=md.field,
+            visibility=str(md.visibility),
+            content_hash=content_hash,
+            date_modified=md.date_modified,
+            **profile_counts(prof),
+            **list_facts(md),
+            content_token=_content_token(prof, content_hash) or "",
+        )
+
+
+def _content_token(prof: Any, content_hash: str) -> str | None:
+    """A directory profile's content version: ``content_hash`` plus each manifest
+    file's size and modification time. ``None`` for a profile with no directory."""
+    import hashlib
+
+    root = getattr(prof.storage, "directory", None)
+    if root is None:
+        return None
+    h = hashlib.sha256(content_hash.encode("utf-8"))
+    for part in sorted(prof.manifest(), key=lambda p: p.content_url):
+        try:
+            st = (Path(root) / part.content_url).stat()
+            stamp = f"{st.st_size}:{st.st_mtime_ns}"
+        except OSError:
+            stamp = "-"
+        h.update(f"\0{part.content_url}\0{stamp}".encode())
+    return h.hexdigest()[:20]
+
+
+#: The count fields of :class:`ListRow`.
+COUNT_FIELDS = ("paper_count", "summary_count", "fulltext_count", "contaminated_count")
+
+#: Every :class:`ListRow` field, in order: the columns a listing selects.
+LIST_ROW_FIELDS: tuple[str, ...] = tuple(f.name for f in fields(ListRow))
 
 
 @dataclass
@@ -228,6 +345,28 @@ class ProfileStore(Protocol):
         Missing ids are absent. A backend may read them all at once (SQL does);
         the shared default calls :meth:`get` once per id.
         """
+        ...
+
+    def list_rows(
+        self,
+        *,
+        rids: "Optional[Iterable[str]]" = None,
+        profile_ids: "Optional[Iterable[int]]" = None,
+    ) -> list[ListRow]:
+        """Every profile as a :class:`ListRow`, ordered by slug.
+
+        ``rids`` keeps the records about any of those people (a retired rid
+        follows its successor, as :meth:`profiles_about` does); ``profile_ids``
+        keeps those record keys. Both AND together. The SQL backend answers
+        with one ``SELECT`` that never reads a document; the shared default
+        loads each profile, which is fine for a directory corpus.
+        """
+        ...
+
+    def row_for(self, ref: "str | int") -> ListRow:
+        """The slim row of the record ``ref`` names (a slug, a rid, a retired
+        alias, a record key or ``#<id>``), never its document. Raises
+        :class:`ProfileNotFoundError`."""
         ...
 
     def rids_with_email(self, email: str) -> list[str]:

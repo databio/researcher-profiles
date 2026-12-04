@@ -27,7 +27,12 @@ from ...privacy import ViewerTier
 from ...schema import validate_ref, validate_rid
 from ...schema.jsonld import CONTEXT_URL
 from .. import service as svc
-from .._projection import PUBLIC_DOCUMENT_MAX_AGE, VARY_ON_CREDENTIALS, _http_date
+from .._projection import (
+    PUBLIC_DOCUMENT_MAX_AGE,
+    VARY_ON_CREDENTIALS,
+    _http_date,
+    etag_matches,
+)
 from ..caller import Caller
 from ..deps import get_read_caller, get_service
 from ..paging import (
@@ -105,7 +110,8 @@ def list_profiles(
     ``clinical`` and ``affiliation`` (trimmed, ignoring case). ``total``
     counts the matches this caller may see. An unknown query parameter is a
     400. To read one profile by ORCID, ``GET /profiles/{orcid}``. Never
-    shared-cached, since membership depends on who asked.
+    shared-cached, since membership depends on who asked. Every row carries
+    its ``etag``.
     """
     reject_unknown_params(
         request, READ_CALLER_PARAMS | PAGE_PARAMS | {"rid", "clinical", "affiliation"}
@@ -120,20 +126,7 @@ def list_profiles(
     origin = _public_origin(request)
     page = paginate(
         [
-            ProfileListEntry(
-                url=f"{origin}/api/v1/profiles/{s.slug}/content/",
-                slug=s.slug,
-                rid=s.rid,
-                name=s.name,
-                level=s.level,
-                affiliation=s.affiliation,
-                field=s.field,
-                paper_count=s.paper_count,
-                summary_count=s.summary_count,
-                fulltext_pct=s.fulltext_pct,
-                contaminated_count=s.contaminated_count,
-                clinical=s.clinical,
-            )
+            ProfileListEntry(url=f"{origin}/api/v1/profiles/{s.slug}/content/", **s.model_dump())
             for s in summaries
         ],
         paging,
@@ -225,18 +218,29 @@ def get_profile_detail(
     every field plus the ``soul`` and ``expertise`` bodies. The file manifest
     is ``GET /profiles/{slug}/files``.
 
-    A withheld field is ``null`` and named in ``withheld``, never ``""``. The
-    weak ``ETag`` covers ``content_hash``, tier and view.
+    A withheld field is ``null`` and named in ``withheld``, never ``""``.
+
+    ``ETag: "<etag>"`` (strong, the same for both views) is this caller's
+    version of the record, also in the body as ``etag`` and on its list row.
+    A matching ``If-None-Match`` answers ``304`` before the record is loaded.
+    Order matters: the ``etag`` is computed before the body is read, so a
+    write that lands in between pairs an older ``etag`` with a newer body
+    (one extra read later). The other order would pair a new ``etag`` with an
+    old body, which a client would never notice.
     """
+    checked = service.check(caller, slug)
+    if checked is None:
+        raise svc.profile_missing(slug)
+    _row, _access, etag = checked
+    headers = {
+        "Cache-Control": "private, no-store",
+        "Vary": VARY_ON_CREDENTIALS,
+        "ETag": f'"{etag}"',
+    }
+    if etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
     record = svc.get_profile(service, caller, slug, view=view)
-    headers = {"Cache-Control": "private, no-store", "Vary": VARY_ON_CREDENTIALS}
-    current = record.content_hash
-    if current:
-        viewer = request.state.viewer_tier
-        etag = f'W/"{current.split(":", 1)[-1][:32]}-{viewer}-{view}"'
-        headers["ETag"] = etag
-        if request.headers.get("if-none-match") == etag:
-            return Response(status_code=304, headers=headers)
+    record.etag = etag
     return Response(
         content=record.model_dump_json(exclude_none=True),
         media_type="application/json",

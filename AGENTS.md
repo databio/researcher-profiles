@@ -116,8 +116,9 @@ host's MCP server calls the same functions. Never put a check only in a route.
   (`api/routers/push.py`).
 - `app.state.embedding_healthy` and `app.state.embedding_health_detail`: a host
   that runs a startup query-embedding preflight sets the flag to `False` and
-  the detail to its diagnosis, and `/health` answers 503 with it; bare rp-sdk
-  leaves them `True` and `None`.
+  the detail to its diagnosis, and `/readyz` answers 503 with it; bare rp-sdk
+  leaves them `True` and `None`. (`/livez` never looks; it is the container
+  check.)
 
 Persistence is also swappable, but through a class rather than a hook. `ResearcherProfile` composes a
 `ArtifactStorage` (`storage.py`); the filesystem implementation is one backend

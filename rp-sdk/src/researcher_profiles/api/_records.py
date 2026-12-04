@@ -129,12 +129,9 @@ def profile_record(
     for key in _MANIFEST_KEYS:
         data.pop(key, None)
     hidden = [f for f in _withheld_fields(prof, viewer) if f in data or f in _RECORD_PLAIN]
-    papers = prof.papers
-    summaries = prof.summaries
-    counts = {
-        "paper_count": len(papers),
-        "summary_count": sum(1 for p in papers if p.paper_id and p.paper_id in summaries),
-    }
+    # The stored counts: never every paper and summary body just to count them.
+    row = store.row_for(getattr(prof, "profile_id", None) or resolved)
+    counts = {"paper_count": row.paper_count, "summary_count": row.summary_count}
 
     if view == "full":
         fields = {**data, **counts}
