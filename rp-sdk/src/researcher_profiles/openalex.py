@@ -476,8 +476,8 @@ INFERRED_QUERY_TOPICS = 5
 SUBFIELDS_DROPPED_AT = 3
 
 
-def _typed_query_terms(md) -> tuple[list[str], list[str]]:
-    """``(topic ids, free-text terms)`` from a profile's typed interests.
+def _typed_query_terms(interests: Iterable[ResearchInterest]) -> tuple[list[str], list[str]]:
+    """``(topic ids, free-text terms)`` from a list of typed interests.
 
     Topic ids: OpenAlex topics with a positive effective weight, then the top
     inferred (unweighted) topics by ``evidence.share``. A topic the person
@@ -485,13 +485,12 @@ def _typed_query_terms(md) -> tuple[list[str], list[str]]:
     Free text: the labels of other positively weighted concepts (text-only and
     non-OpenAlex coded ones).
     """
-    from .schema import effective_interests
     from .vocab import OPENALEX_SYSTEM
 
     ids: list[str] = []
     text: list[str] = []
     inferred = []
-    for e in effective_interests(md.research_interests):
+    for e in effective_interests(interests):
         c = e.concept
         if not c.unmapped and c.system == OPENALEX_SYSTEM:
             if e.weight is not None:
@@ -636,11 +635,22 @@ def top_seed_topics(seeds: Iterable[Any], k: int = SEED_QUERY_TOPICS) -> list[st
     return sorted(counts, key=lambda t: (-counts[t], order[t]))[: max(0, k)]
 
 
-def _term_sources(md, papers: list, seeds: list | None = None):
-    """``(source, terms)`` in fallback order; later ones are built only if reached."""
+def _term_sources(
+    md,
+    papers: list,
+    seeds: list | None = None,
+    interests: Iterable[ResearchInterest] | None = None,
+):
+    """``(source, terms)`` in fallback order; later ones are built only if reached.
+
+    ``interests`` stands in for ``md.research_interests`` when given.
+    """
     subfields = list(getattr(md, "subfields", None) or [])
-    if getattr(md, "research_interests", None):
-        ids, text = _typed_query_terms(md)
+    entries = list(
+        interests if interests is not None else getattr(md, "research_interests", None) or []
+    )
+    if entries:
+        ids, text = _typed_query_terms(entries)
         if ids or text:
             yield "interests", ids + ([] if len(ids) >= SUBFIELDS_DROPPED_AT else subfields) + text
     yield "seeds", top_seed_topics(seeds or [])
@@ -661,7 +671,7 @@ def _dedupe_terms(terms: Iterable[str]) -> list[str]:
     return out
 
 
-def profile_query_terms(profile) -> dict:
+def profile_query_terms(profile, *, interests: Iterable[ResearchInterest] | None = None) -> dict:
     """Extract the OpenAlex query seeds a profile offers.
 
     Returns ``{"topics": [...], "seed_work_ids": [...], "source": str}``.
@@ -689,11 +699,16 @@ def profile_query_terms(profile) -> dict:
     ``seed_work_ids`` are the OpenAlex work ids of the profile's own papers
     and then of its interest seed papers, deduped (the citation neighborhood,
     usually higher precision for specialists), whatever the source.
+
+    ``interests`` replaces ``profile.metadata.research_interests`` as the
+    typed interests to read, for a caller that keeps its own list (a feed
+    with private settings on top of the profile's). ``None`` reads the
+    profile's.
     """
     papers = _profile_papers(profile)
     seeds = _profile_seed_papers(profile)
     source, topics = "none", []
-    for name, terms in _term_sources(profile.metadata, papers, seeds):
+    for name, terms in _term_sources(profile.metadata, papers, seeds, interests):
         terms = _dedupe_terms(terms)
         if terms:
             source, topics = name, terms
