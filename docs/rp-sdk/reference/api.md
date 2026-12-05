@@ -847,6 +847,10 @@ Rank all indexed profiles against a free-text query. Runs the store's centroid
 prefilter + chunk re-rank + optional MMR diversification (`store.match.rank`).
 This route is **not** profile-scoped.
 
+It ranks only the profiles the caller may see. Hidden profiles are dropped
+before the `prefilter` and `k` cuts, so a caller who sees a few profiles of a
+large store still gets up to `k` of them.
+
 **Request body** (`MatchRequest`):
 
 | Field | Type | Required | Default | Notes |
@@ -860,6 +864,7 @@ This route is **not** profile-scoped.
 | `topk_chunks` | integer | no | `5` | Chunks used per profile in the re-rank. |
 | `normalize` | boolean | no | `true` | Apply per-profile score calibration. |
 | `include_chunks` | boolean | no | `false` | Include chunk-level evidence in each result. |
+| `rids` | list[string] \| null | no | `null` | Rank only profiles about these people, before the `prefilter` and `k` cuts. At most 500 are used (clamped, not refused). |
 
 **Response 200** (`MatchResponse`):
 
@@ -868,6 +873,8 @@ This route is **not** profile-scoped.
 | `matches` | list[`MatchResult`] | The ranked results. |
 | `ranked_profiles` | integer | How many profiles were actually ranked, after privacy-tier filtering. |
 | `total_profiles` | integer | Size of the indexed corpus this query ran against. |
+| `k_applied` / `prefilter_applied` | integer | `k` and `prefilter` as they ran, after clamping. |
+| `rids_applied` | integer \| null | How many distinct `rids` the ranking was restricted to, after the cap; `null` when none were sent. |
 
 The two counts let a caller tell "0 of 47 ranked" (a broken embedding path)
 from "47 of 47 ranked, none above threshold." An empty `matches` list alone

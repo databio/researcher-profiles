@@ -37,6 +37,7 @@ from .. import _semantic
 from .._limits import (
     MATCH_K,
     MATCH_PREFILTER_CAP,
+    MATCH_RIDS_CAP,
     RANK_K,
     RANK_MAX_PAGES_CAP,
     SEARCH_K,
@@ -123,6 +124,8 @@ def match_profiles(
     except pydantic.ValidationError as e:
         raise HTTPException(status_code=422, detail=f"invalid interests: {e}") from e
     k, prefilter, topk_chunks = _match_caps(body)
+    rids = _match_rids(body)
+    gate = _VisibilityMemo(service, caller)
     try:
         matches = vstore.match.rank(
             body.query,
@@ -135,10 +138,9 @@ def match_profiles(
             normalize=body.normalize,
             interests=interests or None,
             topic_alpha=body.topic_alpha,
-            viewers=lambda profs: {
-                p.slug: viewer
-                for p, (_ok, viewer) in zip(profs, service.visible_many(caller, profs))
-            },
+            viewers=gate.viewers,
+            allowed=gate.allowed,
+            rids=rids,
         )
     except _encoder_errors() as e:
         raise _encoder_unavailable(e) from e
@@ -149,7 +151,8 @@ def match_profiles(
 
     results: list[MatchResult] = []
     # Naming a hidden profile in a ranking would disclose that it exists.
-    gates = service.visible_many(caller, [m.profile for m in matches])
+    # ``rank(allowed=...)`` already dropped them; this stays as the guard.
+    gates = gate.many([m.profile for m in matches])
     for m, (allowed, _viewer) in zip(matches, gates):
         prof = m.profile
         if not allowed:
@@ -197,6 +200,7 @@ def match_profiles(
         total_profiles=total_profiles,
         k_applied=k,
         prefilter_applied=prefilter,
+        rids_applied=None if rids is None else len(rids),
     )
 
 
@@ -206,6 +210,41 @@ def _match_caps(body) -> tuple[int, int, int]:
     prefilter = clamp(body.prefilter, max(k, 10), MATCH_PREFILTER_CAP)
     topk_chunks = clamp(body.topk_chunks, 5, TOPK_CHUNKS_CAP)
     return k, prefilter, topk_chunks
+
+
+def _match_rids(body) -> list[str] | None:
+    """The request's ``rids``, deduplicated and cut to ``MATCH_RIDS_CAP``; ``None`` if unset."""
+    if body.rids is None:
+        return None
+    return list(dict.fromkeys(body.rids))[:MATCH_RIDS_CAP]
+
+
+class _VisibilityMemo:
+    """One ``/match`` request's answers to "may this caller see this profile, at what tier".
+
+    ``rank`` asks twice (which candidates survive, then each survivor's tier)
+    and the route asks once more as a guard; each profile is decided once, and
+    each ask is one batched :meth:`Service.visible_many` for the profiles not
+    decided yet.
+    """
+
+    def __init__(self, service: Service, caller: Caller) -> None:
+        self._service = service
+        self._caller = caller
+        self._seen: dict[str, tuple[bool, Any]] = {}
+
+    def many(self, profs) -> list[tuple[bool, Any]]:
+        fresh = [p for p in profs if p.slug not in self._seen]
+        if fresh:
+            for p, gate in zip(fresh, self._service.visible_many(self._caller, fresh)):
+                self._seen[p.slug] = gate
+        return [self._seen[p.slug] for p in profs]
+
+    def allowed(self, profs) -> set[str]:
+        return {p.slug for p, (ok, _v) in zip(profs, self.many(profs)) if ok}
+
+    def viewers(self, profs) -> dict[str, Any]:
+        return {p.slug: viewer for p, (_ok, viewer) in zip(profs, self.many(profs))}
 
 
 def _match_ranked_floor() -> float:
@@ -320,6 +359,8 @@ def match_reviewers(
     if body.mode not in ("drop", "annotate"):
         raise Invalid("mode must be 'drop' or 'annotate'")
     k, prefilter, topk_chunks = _match_caps(body)
+    rids = _match_rids(body)
+    gate = _VisibilityMemo(service, caller)
     try:
         matches = vstore.match.rank(
             body.query,
@@ -330,6 +371,9 @@ def match_reviewers(
             lambda_=body.lambda_,
             topk_chunks=topk_chunks,
             normalize=body.normalize,
+            viewers=gate.viewers,
+            allowed=gate.allowed,
+            rids=rids,
         )
     except _encoder_errors() as e:
         raise _encoder_unavailable(e) from e
@@ -340,8 +384,9 @@ def match_reviewers(
 
     author_descriptors = [a.model_dump() for a in body.author_set]
     results: list[ReviewerMatchResult] = []
-    gates = service.visible_many(caller, [m.profile for m in matches])
-    for m, (allowed, per_profile) in zip(matches, gates):
+    # ``rank(allowed=...)`` already dropped hidden profiles; this stays as the guard.
+    gates = gate.many([m.profile for m in matches])
+    for m, (allowed, _viewer) in zip(matches, gates):
         prof = m.profile
         if not allowed:
             continue
@@ -382,7 +427,12 @@ def match_reviewers(
                 coi=coi_block if body.mode == "annotate" else None,
             )
         )
-    return ReviewerMatchResponse(matches=results, k_applied=k, prefilter_applied=prefilter)
+    return ReviewerMatchResponse(
+        matches=results,
+        k_applied=k,
+        prefilter_applied=prefilter,
+        rids_applied=None if rids is None else len(rids),
+    )
 
 
 @router.get(

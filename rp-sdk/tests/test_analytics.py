@@ -391,6 +391,57 @@ class TestLitePapers:
         assert not [r for r in caplog.records if "UNCALIBRATED" in r.getMessage()]
 
 
+class TestRankFilters:
+    """``rank(allowed=..., rids=...)`` filter BEFORE the prefilter and ``k`` cuts.
+
+    Filtering after them (what ``/match`` used to do) left a caller who sees a
+    few profiles of a large store with a thin or empty ranking.
+    """
+
+    #: Slug-sorted, best centroid first: the matrix rows below follow this order.
+    PEOPLE = [
+        ("a-best", "0000-0001-2345-6789", 0.9),
+        ("b-good", "0000-0002-1825-0097", 0.8),
+        ("c-weak", "0000-0004-1415-9266", 0.3),
+        ("d-weakest", "0000-0003-1415-9269", 0.2),
+    ]
+
+    @pytest.fixture
+    def store(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FilesystemProfileStore:
+        root = tmp_path / "profiles"
+        for slug, rid, _sim in self.PEOPLE:
+            write_profile(root / slug, name=slug, rid=rid)
+        store = FilesystemProfileStore(root)
+        rows = [[sim, float(np.sqrt(1 - sim * sim))] for _s, _r, sim in self.PEOPLE]
+        _stub_matrix(monkeypatch, lambda: np.array(rows, dtype=np.float32))
+        unit = np.array([1.0, 0.0], dtype=np.float32)
+        monkeypatch.setattr(CentroidManager, "embed_query", lambda self, text: unit)
+        _stub_search(store, monkeypatch, _ABSTRACT_HITS)
+        _stub_topics(monkeypatch)
+        return store
+
+    def _rank(self, store, **kw) -> list[str]:
+        matches = store.match.rank("q", k=2, prefilter=2, normalize=False, diversify=False, **kw)
+        return [m.profile.slug for m in matches]
+
+    def test_a_caller_who_sees_only_the_weakest_still_gets_k(self, store):
+        asked: list[list[str]] = []
+
+        def allowed(profs):
+            asked.append([p.slug for p in profs])
+            return {"c-weak", "d-weakest"}
+
+        assert self._rank(store) == ["a-best", "b-good"]
+        assert self._rank(store, allowed=allowed) == ["c-weak", "d-weakest"]
+        assert asked == [[slug for slug, _r, _s in self.PEOPLE]]  # asked once, for all
+
+    def test_rids_restrict_the_candidates_before_the_cut(self, store):
+        rids = [self.PEOPLE[1][1], self.PEOPLE[3][1]]
+        assert self._rank(store, rids=rids) == ["b-good", "d-weakest"]
+        assert self._rank(store, rids=rids, allowed=lambda profs: {"d-weakest"}) == ["d-weakest"]
+        assert self._rank(store, rids=[]) == []
+
+
 # --------------------------------------------------------------------------
 # Construction purity and the centroid cache
 # --------------------------------------------------------------------------

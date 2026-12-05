@@ -26,6 +26,8 @@ SEARCH_K = (5, 20)
 MATCH_K = (5, 50)
 #: Profiles the match centroid prefilter may keep.
 MATCH_PREFILTER_CAP = 200
+#: People one ``/match`` call may restrict its candidates to (``rids``).
+MATCH_RIDS_CAP = 500
 #: Evidence chunks per match.
 TOPK_CHUNKS_CAP = 10
 #: ``POST /profiles/{slug}/rank-works``: (default, cap) works.
@@ -59,6 +61,7 @@ __all__ = [
     "BATCH_IDS_CAP",
     "MATCH_K",
     "MATCH_PREFILTER_CAP",
+    "MATCH_RIDS_CAP",
     "PAPERS_LIMIT",
     "PASSAGES_K",
     "PERSONA_K_CAP",

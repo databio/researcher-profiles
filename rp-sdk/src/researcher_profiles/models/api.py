@@ -774,6 +774,9 @@ class MatchRequest(_APIModel):
     topk_chunks: int = 5
     normalize: bool = True
     include_chunks: bool = False
+    #: Rank only profiles about these people (rids), before the ``prefilter``
+    #: and ``k`` cuts. At most 500 are used; ``rids_applied`` says how many.
+    rids: Optional[list[str]] = None
 
 
 class MatchEvidencePayload(_APIModel):
@@ -811,6 +814,9 @@ class MatchResponse(_APIModel):
     #: ``k`` and ``prefilter`` as they ran, after clamping.
     k_applied: int = 0
     prefilter_applied: int = 0
+    #: How many distinct ``rids`` the ranking was restricted to, after the cap;
+    #: ``None`` when the request sent none.
+    rids_applied: Optional[int] = None
 
 
 # ---------------------------------------------------------------------------
@@ -888,6 +894,8 @@ class ReviewerMatchResponse(_APIModel):
     #: ``k`` and ``prefilter`` as they ran, after clamping.
     k_applied: int = 0
     prefilter_applied: int = 0
+    #: As on ``MatchResponse``.
+    rids_applied: Optional[int] = None
 
 
 class GraphNodePayload(_APIModel):

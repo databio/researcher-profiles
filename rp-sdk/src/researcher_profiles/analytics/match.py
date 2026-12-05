@@ -7,7 +7,7 @@ then optional MMR diversification.
 import json
 import logging
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
@@ -100,6 +100,8 @@ class MatchManager:
         interests: "Sequence[ResearchInterest] | None" = None,
         topic_alpha: float = 0.2,
         viewers: Callable[[Sequence[ResearcherProfile]], Mapping[str, ViewerTier]] | None = None,
+        allowed: Callable[[Sequence[ResearcherProfile]], Collection[str]] | None = None,
+        rids: Collection[str] | None = None,
     ) -> list[Match]:
         """Rank every profile in the store against a free-text query.
 
@@ -123,16 +125,35 @@ class MatchManager:
         computed as if those chunks were not indexed. A candidate missing from
         the answer is scored as the public sees it. ``None`` (in-process use)
         scores every chunk.
+
+        ``allowed`` answers which of the candidate profiles the caller may be
+        told about (their slugs), asked once per ranking with every candidate.
+        The rest are dropped BEFORE the ``prefilter`` and ``k`` cuts, so those
+        cuts apply to what the caller can see: a caller who sees a few profiles
+        of a large store still gets a full ranking of them. ``None`` keeps
+        every profile.
+
+        ``rids`` keeps only profiles about those people (every record about a
+        rid, on a store that holds several), before the same cuts. ``None``
+        keeps every profile; an empty collection keeps none.
         """
         # Fail loudly up front, not with an empty ranking that reads like "nobody matched".
         require_vector_store(self._store)
-        if not self._rostered().profiles:
+        rostered = self._rostered()
+        if not rostered.profiles:
             return []
-        candidate_slugs = set(self._rostered().slugs)
+        candidate_slugs = set(rostered.slugs)
+        if rids is not None:
+            wanted = set(rids)
+            candidate_slugs = {
+                p.slug for p in rostered.profiles if getattr(p, "rid", None) in wanted
+            }
         if require_topics:
             candidate_slugs &= self._topic_allowed_slugs(require_topics)
-            if not candidate_slugs:
-                return []
+        if allowed is not None and candidate_slugs:
+            candidate_slugs &= set(allowed([rostered.by_slug[s] for s in sorted(candidate_slugs)]))
+        if not candidate_slugs:
+            return []
 
         vectors = self._store.centroids
         qvec = vectors.embed_query(text)

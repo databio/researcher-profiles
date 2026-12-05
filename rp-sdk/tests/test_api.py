@@ -682,6 +682,22 @@ class TestMatchEndpoint:
         assert text == "chromatin"
         assert (sent["k"], sent["prefilter"], sent["topk_chunks"]) == (50, 200, 10)
 
+    def test_match_tells_rank_what_the_caller_may_see_and_which_rids(self, api_client):
+        """``rank`` drops hidden profiles before its cuts, so a full ranking of the
+        visible ones comes back; ``rids`` are deduplicated and reported."""
+        vstore = self._use(api_client.app, _FakeVectorStore([_fake_match()]))
+        jane = "0000-0002-1825-0097"
+        r = api_client.post("/api/v1/match", json={"query": "q", "rids": [jane, jane]})
+        assert r.status_code == 200, r.text
+        assert r.json()["rids_applied"] == 1
+        sent = vstore.calls[0][1]
+        assert sent["rids"] == [jane]
+        hidden = _fake_match(slug="hidden").profile
+        hidden.metadata.visibility = "private"
+        assert sent["allowed"]([_fake_match().profile, hidden]) == {"jane-doe"}
+        plain = api_client.post("/api/v1/match", json={"query": "q"}).json()
+        assert plain["rids_applied"] is None and vstore.calls[1][1]["rids"] is None
+
     def test_match_includes_chunks_when_requested(self, api_client):
         self._use(api_client.app, _FakeVectorStore([_fake_match()]))
         r = api_client.post(

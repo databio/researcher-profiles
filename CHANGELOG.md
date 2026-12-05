@@ -15,6 +15,8 @@ and the parts follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - List rows and single reads carry a per-caller `etag`; a matching `If-None-Match` answers 304 before the record loads.
 - `/health` is replaced by `/livez` (touches nothing; for container checks) and `/readyz` (503 when degraded).
 - Importing the OpenAlex client no longer quiets `httpx`.
+- `/match` and `/match/reviewers` drop profiles the caller may not see before the `prefilter` and `k` cuts (`rank(allowed=...)`), so a caller who sees few profiles still gets a full ranking. `/match/reviewers` now also filters evidence to the caller's tier.
+- `/match` takes `rids` (at most 500) to rank only those people, and reports `rids_applied`.
 
 ### rp-browser
 
