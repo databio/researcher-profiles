@@ -412,17 +412,22 @@ def enumerate_source_chunks(
 
 
 def _lite_abstract_chunks(storage, build_state) -> list[Chunk]:
-    """A ``lite`` profile's paper abstracts, contaminated papers skipped."""
+    """A ``lite`` profile's paper abstracts, contaminated papers skipped.
+
+    Each paper id is indexed once: a corpus can list one id twice, and a chunk's
+    key (type, id, index) must be unique."""
     out: list[Chunk] = []
+    seen: set[str] = set()
     for i, entry in enumerate(_collection_entries(storage, "sources/papers.jsonld")):
         if not isinstance(entry, dict):
             continue
-        paper_id = entry.get("paper_id") or entry.get("openalex_id") or f"paper-{i}"
+        paper_id = str(entry.get("paper_id") or entry.get("openalex_id") or f"paper-{i}")
         if build_state is not None and build_state.is_contaminated(entry.get("paper_id")):
             continue
         abstract = (entry.get("abstract") or "").strip()
-        if abstract:
-            out.extend(chunk_abstract(abstract, str(paper_id)))
+        if abstract and paper_id not in seen:
+            seen.add(paper_id)
+            out.extend(chunk_abstract(abstract, paper_id))
     return out
 
 

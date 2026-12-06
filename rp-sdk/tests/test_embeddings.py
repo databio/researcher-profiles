@@ -1376,6 +1376,25 @@ class TestChunkEnumeration:
         ]
         assert keys == [("paper_abstract", "a2020x", 0)]
 
+    def test_a_paper_id_listed_twice_is_indexed_once(self, tmp_path):
+        from researcher_profiles.embeddings.cache import SqliteEmbeddingIndex
+
+        d = build_profile_dir(
+            tmp_path / "p",
+            level="lite",
+            personality=False,
+            summaries=False,
+            papers=[
+                {"paper_id": "a2020x", "title": "T", "abstract": "First."},
+                {"paper_id": "a2020x", "title": "T", "abstract": "First, again."},
+            ],
+        )
+        keys = [
+            (c.source_type, c.source_id, c.chunk_index)
+            for c in SqliteEmbeddingIndex(d)._enumerate_chunks()
+        ]
+        assert keys == [("paper_abstract", "a2020x", 0)]
+
 
 def test_corpus_only_leaves_out_summaries_of_papers_not_in_the_corpus(tmp_path):
     """The builder's corpus filter is opt-in: off, every summary is indexed."""
