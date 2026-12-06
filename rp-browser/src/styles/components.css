@@ -1395,6 +1395,8 @@
 
 .help-dialog {
   width: min(32rem, calc(100vw - 2rem));
+  /* A host's "* { margin: 0 }" reset would pin the dialog to the top left. */
+  margin: auto;
   padding: 0;
   border: 1px solid var(--rp-color-border);
   border-radius: var(--radius-lg);
