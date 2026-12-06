@@ -5,8 +5,9 @@ import { kmeans, type ClusterAssignment } from "../vec/ops";
 import { navigate } from "../router";
 
 export function Clusters() {
-  const { cards } = useStore();
-  const groups = useMemo(() => getGroups(), [cards]);
+  // Centroids land after the cards (a second fetch), so the groups depend on both.
+  const { cards, centroids } = useStore();
+  const groups = useMemo(() => getGroups(), [cards, centroids]);
   const groupsWithCentroids = groups.filter((g) => g.hasCentroids && g.backendSpec);
 
   if (cards.length === 0) {

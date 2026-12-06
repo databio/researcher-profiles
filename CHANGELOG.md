@@ -25,6 +25,7 @@ and the parts follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The compliance check reads `/livez` and `/readyz` instead of `/health`.
 - The validator sizes a collection's centroid blob by its index's row count, not the card count, so a collection where some profiles have no centroid passes.
+- The Clusters page draws clusters as soon as a source's centroids arrive, instead of only after you leave the page and come back.
 
 ## [0.3.1] - 2026-12-01
 
