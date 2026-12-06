@@ -283,6 +283,38 @@ def get_collection_centroids(
     )
 
 
+@public_router.get("/collection/topics.json")
+def get_collection_topics(
+    request: Request,
+    service: Service = Depends(get_service),
+    caller: Caller = Depends(get_read_caller),
+) -> Response:
+    """The topics of the profiles this caller may see: ``{version, computed_at, index}``.
+
+    ``index`` maps each OpenAlex topic label (lowercased) to the ``base`` URLs
+    of the cards ``/collection.json`` gives this caller for the profiles that
+    claim it (:func:`~researcher_profiles.api.service.collection_topics`): the
+    document a static site writes to ``collection/topics.json``. A profile
+    whose research interests this caller may not read is in no topic. An
+    empty ``index`` when no visible profile names one. Never shared-cached.
+    """
+    origin = _public_origin(request)
+    topics = svc.collection_topics(service, caller)
+    doc = {
+        "version": 1,
+        "computed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "index": {
+            label: [f"{origin}/api/v1/profiles/{slug}/content/" for slug in slugs]
+            for label, slugs in topics.items()
+        },
+    }
+    return Response(
+        content=canonical_dumps(doc),
+        media_type="application/json",
+        headers={"Cache-Control": "private, no-store", "Vary": VARY_ON_CREDENTIALS},
+    )
+
+
 @public_router.get(
     "/profiles/{slug}",
     response_model=ProfileRecord,

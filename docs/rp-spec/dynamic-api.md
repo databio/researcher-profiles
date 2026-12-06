@@ -272,6 +272,12 @@ each with an absolute `href`) and `backend_spec` and `dim` are set. Otherwise
 `/match`. The rows MUST come from this caller's cards: a profile the caller may
 not see MUST NOT have a row. A server need not include a `probe`.
 
+A server MAY serve `GET /collection/topics.json`, the topics index a static
+site writes beside `collection.jsonld`: `{version: 1, computed_at, index}`,
+where `index` maps each topic label to the `base` URLs of the cards whose
+profiles claim it. Its members MUST come from this caller's cards, and a
+profile whose research interests the caller may not read MUST NOT be listed.
+
 `Cache-Control: private, no-store` on the bundle and on both centroid files:
 they depend on who asked.
 

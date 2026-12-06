@@ -11,6 +11,7 @@ and the parts follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### rp-sdk
 
+- `GET /collection/topics.json` serves the static site's topics index over the caller's cards: each OpenAlex topic among a profile's research interests, with the profiles that claim it. A profile whose interests the caller may not read is in no topic. New `service.collection_topics` and `service.profile_topic_labels`.
 - A push plan names `retagged` manifest entries (ones the server lacks or records differently) and says `changes_nothing` when the server already holds every file and entry the push sends, so a caller can skip an upload after a dry run.
 - Importing `researcher_profiles.api` no longer builds the environment-driven app (or logs its OPEN MODE warning); `uvicorn researcher_profiles.api.app:app` builds it on first access.
 - The SQL store keeps list columns so listings never read a document; backfill once with `rp db rebuild-list-columns`.

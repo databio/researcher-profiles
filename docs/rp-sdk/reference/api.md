@@ -694,6 +694,23 @@ two files it fetched match. The name is fixed (not the static site's
 
 ---
 
+### GET /api/v1/collection/topics.json
+
+The topics of the caller's cards, in the format `rp site` writes to
+`collection/topics.json`: `{version: 1, computed_at, index}`, where `index`
+maps a topic label (lowercased) to the card `base` URLs of the profiles that
+claim it. A topic is an OpenAlex topic among a profile's effective research
+interests, inferred from its papers or declared by its owner; a neutral or
+negative weight leaves it out. Membership is the caller's cards from
+`GET /api/v1/collection.json`, and a profile counts only where the caller's
+tier reaches its `focus` section, which holds the interests. The profiles load
+in one read (`Service.read_many`). `Cache-Control: private, no-store`.
+
+**Status codes:** `200`, with an empty `index` when no visible profile names a
+topic.
+
+---
+
 ### GET /api/v1/profiles/{slug}/content/{artifact}
 
 Serve one manifest artifact, projected through the caller's viewer tier.

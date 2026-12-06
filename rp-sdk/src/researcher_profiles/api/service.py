@@ -557,6 +557,69 @@ def collection_centroids(
     )
 
 
+def profile_topic_labels(metadata: Any) -> list[str]:
+    """The OpenAlex topics a profile document claims, as the labels a topics index groups by.
+
+    The effective research interests (one entry per concept) coded in the
+    OpenAlex topics vocabulary, whether inferred from the papers or declared
+    by the owner. A neutral (``0``) or negative weight is left out: the person
+    said the topic is not theirs. Labels are lowercased and stripped, as a
+    static site's ``collection/topics.json`` keys them.
+    """
+    from ..schema import effective_interests
+    from ..vocab import OPENALEX_SYSTEM
+
+    out: list[str] = []
+    for e in effective_interests(metadata.research_interests):
+        if e.concept.system != OPENALEX_SYSTEM:
+            continue
+        if e.weight is not None and e.weight <= 0:
+            continue
+        label = e.concept.text.lower().strip()
+        if label and label not in out:
+            out.append(label)
+    return out
+
+
+def collection_topics(
+    service: Service,
+    caller: Caller,
+    summaries: Optional[list[ProfileSummary]] = None,
+) -> dict[str, list[str]]:
+    """``{topic label: [slug, ...]}`` over the profiles this caller may see.
+
+    Membership is :func:`list_profiles` (pass its ``summaries`` to skip a
+    second walk), and a profile counts only where this caller's tier reaches
+    its ``focus`` section, the one that holds ``research_interests``: a
+    topic never says more about a person than their own record would.
+    Topics are :func:`profile_topic_labels`. The profiles load in one
+    :meth:`Service.read_many` where the store has record keys. Labels and
+    slugs are sorted.
+    """
+    if summaries is None:
+        summaries = list_profiles(service, caller)
+    loaded: list[tuple[Any, ViewerTier]] = []
+    ids = [s.profile_id for s in summaries if s.profile_id is not None]
+    if ids:
+        loaded.extend(service.read_many(caller, ids).values())
+    for s in summaries:
+        if s.profile_id is not None:
+            continue
+        try:
+            _store, prof, viewer = service.read(caller, s.slug)
+        except NotFound:
+            continue
+        loaded.append((prof, viewer))
+    index: dict[str, set[str]] = {}
+    for prof, viewer in loaded:
+        md = prof.metadata
+        if not tier_allows(viewer, section_tiers(md)["focus"]):
+            continue
+        for label in profile_topic_labels(md):
+            index.setdefault(label, set()).add(prof.slug)
+    return {label: sorted(slugs) for label, slugs in sorted(index.items())}
+
+
 def list_files(service: Service, caller: Caller, ref: str) -> FileList:
     """The manifest, each entry labeled with its effective tier and slot, plus ``withheld``."""
     _store, prof, viewer = service.read(caller, ref)
