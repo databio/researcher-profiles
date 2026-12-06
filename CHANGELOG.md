@@ -17,10 +17,12 @@ and the parts follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Importing the OpenAlex client no longer quiets `httpx`.
 - `/match` and `/match/reviewers` drop profiles the caller may not see before the `prefilter` and `k` cuts (`rank(allowed=...)`), so a caller who sees few profiles still gets a full ranking. `/match/reviewers` now also filters evidence to the caller's tier.
 - `/match` takes `rids` (at most 500) to rank only those people, and reports `rids_applied`.
+- `/collection.json` links the stored centroids of the caller's cards, as a static `collection.jsonld` does, so the browser's Clusters page works against a server. They are served at `/collection/embeddings/index.json` and `/collection/embeddings/centroids.bin` (SQL store only), with a row only for a profile the caller may see. New `store.centroids.stacked()`: the stacked matrix, read once per write.
 
 ### rp-browser
 
 - The compliance check reads `/livez` and `/readyz` instead of `/health`.
+- The validator sizes a collection's centroid blob by its index's row count, not the card count, so a collection where some profiles have no centroid passes.
 
 ## [0.3.1] - 2026-12-01
 

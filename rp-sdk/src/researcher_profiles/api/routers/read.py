@@ -12,7 +12,7 @@ from typing import Literal, Optional
 from fastapi import Depends, Query, Request, Response
 
 from ... import __version__
-from ...errors import Invalid
+from ...errors import Invalid, NotFound
 from ...models.api import (
     FileList,
     PaperPage,
@@ -22,10 +22,10 @@ from ...models.api import (
     SummaryBatch,
     TextPage,
 )
-from ...models.published import ProfileCard, ProfileCollection
+from ...models.published import ArtifactLink, ProfileCard, ProfileCollection
 from ...privacy import ViewerTier
 from ...schema import validate_ref, validate_rid
-from ...schema.jsonld import CONTEXT_URL
+from ...schema.jsonld import CONTEXT_URL, canonical_dumps
 from .. import service as svc
 from .._projection import (
     PUBLIC_DOCUMENT_MAX_AGE,
@@ -150,6 +150,22 @@ def _public_origin(request: Request) -> str:
     return f"{scheme or base.scheme}://{host or base.netloc}"
 
 
+#: Where the collection's centroid blob and its ``index.json`` are served.
+COLLECTION_EMBEDDINGS = "/collection/embeddings"
+
+
+def _bundle_centroids(
+    service: Service, caller: Caller, summaries: list
+) -> Optional[svc.CollectionCentroids]:
+    """:func:`~researcher_profiles.api.service.collection_centroids`, never fatal to the listing."""
+    try:
+        return svc.collection_centroids(service, caller, summaries)
+    # Boundary: the centroids are an extra; the cards must still answer.
+    except Exception:
+        logger.exception("collection centroids unavailable; serving the bundle without them")
+        return None
+
+
 @public_router.get("/collection.json")
 def get_collection(
     request: Request,
@@ -158,21 +174,43 @@ def get_collection(
 ) -> Response:
     """The visible profiles as a collection bundle document, for a browser home view.
 
-    Unlike a static ``collection.jsonld`` it carries no centroids or
-    ``artifacts``: their source index is a server-only floor, so clients rank
-    with ``/match``. Each card's ``base`` is the absolute ``content/`` URL,
-    since a client resolves it with a bare URL parse. Never shared-cached.
+    Each card's ``base`` is the absolute ``content/`` URL, since a client
+    resolves it with a bare URL parse. When any visible profile has a stored
+    centroid, ``artifacts`` links the stacked centroids
+    (``/collection/embeddings/centroids.bin``) and their ``index.json``, as a
+    static ``collection.jsonld`` does, and ``backend_spec`` and ``dim`` say
+    which space they are in. Those cover this caller's cards only. Never
+    shared-cached.
     """
     summaries = svc.list_profiles(service, caller)
     origin = _public_origin(request)
+    centroids = _bundle_centroids(service, caller, summaries)
+    artifacts: list[ArtifactLink] = []
+    if centroids is not None:
+        base = f"{origin}/api/v1{COLLECTION_EMBEDDINGS}/"
+        index = centroids.index()
+        artifacts = [
+            ArtifactLink(
+                rel="centroids",
+                href=base + svc.COLLECTION_CENTROIDS_FILE,
+                media_type="application/octet-stream",
+                bytes=len(centroids.blob),
+                sha256=index["sha256"],
+            ),
+            ArtifactLink(
+                rel="embedding_index",
+                href=base + "index.json",
+                media_type="application/json",
+            ),
+        ]
     bundle = ProfileCollection(
         **{
             "@context": CONTEXT_URL,
             "@id": str(request.url.replace(query="")),
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "generator": f"researcher-profiles/{__version__}",
-            "backend_spec": None,
-            "dim": None,
+            "backend_spec": centroids.backend_spec if centroids else None,
+            "dim": centroids.dim if centroids else None,
             "count": len(summaries),
             "cards": [
                 ProfileCard(
@@ -189,12 +227,58 @@ def get_collection(
                 )
                 for s in summaries
             ],
-            "artifacts": [],
+            "artifacts": artifacts,
         }
     )
     return Response(
         content=bundle.model_dump_json(by_alias=True),
         media_type="application/json",
+        headers={"Cache-Control": "private, no-store", "Vary": VARY_ON_CREDENTIALS},
+    )
+
+
+def _visible_centroids(service: Service, caller: Caller) -> svc.CollectionCentroids:
+    """This caller's centroids, or the 404 that says there are none to serve."""
+    found = svc.collection_centroids(service, caller)
+    if found is None:
+        raise NotFound("no profile this caller may see has a stored centroid")
+    return found
+
+
+@public_router.get(f"{COLLECTION_EMBEDDINGS}/index.json")
+def get_collection_embedding_index(
+    service: Service = Depends(get_service),
+    caller: Caller = Depends(get_read_caller),
+) -> Response:
+    """The ``index.json`` of this caller's centroid blob: backend, ``dim``, and the slug of each row.
+
+    Rows are the profiles whose cards ``/collection.json`` gives this caller
+    and that have a stored centroid, in slug order. The same document a
+    static site writes to ``collection/embeddings/index.json``, without a
+    ``probe``. A 404 when there is no such profile. Never shared-cached.
+    """
+    found = _visible_centroids(service, caller)
+    return Response(
+        content=canonical_dumps(found.index()),
+        media_type="application/json",
+        headers={"Cache-Control": "private, no-store", "Vary": VARY_ON_CREDENTIALS},
+    )
+
+
+@public_router.get(f"{COLLECTION_EMBEDDINGS}/{svc.COLLECTION_CENTROIDS_FILE}")
+def get_collection_centroids(
+    service: Service = Depends(get_service),
+    caller: Caller = Depends(get_read_caller),
+) -> Response:
+    """This caller's centroids: ``count x dim`` little-endian float32, rows as in ``index.json``.
+
+    Fetch it beside ``index.json`` and check ``sha256`` to know the two
+    match. A 404 when there is no row to serve. Never shared-cached.
+    """
+    found = _visible_centroids(service, caller)
+    return Response(
+        content=found.blob,
+        media_type="application/octet-stream",
         headers={"Cache-Control": "private, no-store", "Vary": VARY_ON_CREDENTIALS},
     )
 

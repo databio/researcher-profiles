@@ -15,10 +15,17 @@ import json
 import logging
 from collections.abc import Iterable, Sequence
 from contextlib import nullcontext
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, Literal, Optional
 
-from ..errors import Conflict, Forbidden, Invalid, NotFound, Unauthenticated
+from ..errors import (
+    CapabilityUnavailableError,
+    Conflict,
+    Forbidden,
+    Invalid,
+    NotFound,
+    Unauthenticated,
+)
 from ..models.api import (
     ArtifactTier,
     EditResult,
@@ -481,6 +488,73 @@ def list_profiles(
         logger.warning("listing omitted %d profile(s) that failed to summarize", failed)
     out.sort(key=lambda r: r.slug)
     return out
+
+
+#: The served name of the collection's centroid blob, beside its ``index.json``.
+#: Fixed, unlike a static site's ``<backend>.bin``, so a host's cache purge can
+#: name the URL without knowing the backend. Clients resolve the blob through
+#: ``index.json``'s ``file`` field (spec: embeddings section 3), never by name.
+COLLECTION_CENTROIDS_FILE = "centroids.bin"
+
+
+@dataclass(frozen=True)
+class CollectionCentroids:
+    """The stored centroids of the profiles one caller may see, as one blob.
+
+    The same bytes a static site writes to ``collection/embeddings/``: rows
+    are slugs, the matrix is L2-normalized little-endian float32.
+    """
+
+    backend_spec: str
+    dim: int
+    rows: list[str]
+    blob: bytes
+
+    def index(self) -> dict[str, Any]:
+        """The blob's ``index.json``."""
+        from ..publish._centroids import centroid_index
+
+        return centroid_index(
+            self.backend_spec, COLLECTION_CENTROIDS_FILE, self.rows, self.blob, self.dim
+        )
+
+
+def collection_centroids(
+    service: Service,
+    caller: Caller,
+    summaries: Optional[list[ProfileSummary]] = None,
+) -> Optional[CollectionCentroids]:
+    """The centroids of the profiles this caller may see, or ``None`` when there are none.
+
+    A row is served exactly when its profile's card is: membership is
+    :func:`list_profiles` (pass its ``summaries`` to skip a second walk). The
+    matrix is ``store.centroids.stacked()``, memoized per write generation, so
+    only the row selection runs per request. A centroid may average private
+    chunks, which one vector cannot give back (spec: embeddings section 6).
+    ``None`` too when the store keeps no vectors or the install lacks numpy.
+    """
+    try:
+        stacked = service.store.centroids.stacked()
+    except (ImportError, CapabilityUnavailableError):
+        return None
+    if stacked is None:
+        return None
+    backend_spec, slugs, matrix = stacked
+    if summaries is None:
+        summaries = list_profiles(service, caller)
+    visible = {s.slug for s in summaries}
+    keep = [i for i, slug in enumerate(slugs) if slug in visible]
+    if not keep:
+        return None
+    import numpy as np
+
+    rows = np.ascontiguousarray(matrix[keep], dtype="<f4")
+    return CollectionCentroids(
+        backend_spec=backend_spec,
+        dim=int(rows.shape[1]),
+        rows=[slugs[i] for i in keep],
+        blob=rows.tobytes(),
+    )
 
 
 def list_files(service: Service, caller: Caller, ref: str) -> FileList:

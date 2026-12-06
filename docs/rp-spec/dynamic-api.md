@@ -243,10 +243,7 @@ it searched by keyword only.
 
 List all visible profiles in collection bundle format, a static-site-shaped
 document so a browser client can consume a dynamic server and a static file
-host interchangeably. This dynamic bundle carries `artifacts: []` and no
-centroids; a client ranks against it by calling `/match` on the server. The
-static `collection.jsonld` a published site writes carries the centroids inline
-instead.
+host interchangeably.
 
 **Response 200:**
 
@@ -256,14 +253,27 @@ instead.
 | `@id` | string | The request URL |
 | `generated_at` | string | ISO 8601 timestamp |
 | `generator` | string | Software identifier and version |
+| `backend_spec` | string or null | The model the centroids were made with, when the bundle links them |
+| `dim` | integer or null | Their dimension, when the bundle links them |
 | `count` | integer | Number of profile cards |
 | `cards` | array | One per visible profile (same fields as profile summary, plus `base`) |
+| `artifacts` | array | Links to the centroids, or `[]` |
 
 Each card's `base` is the absolute content URL prefix
 (`.../profiles/{slug}/content/`) from which `profile.jsonld` and all relative
 `contentUrl` paths resolve.
 
-`Cache-Control: private, no-store`: the list depends on who asked.
+A server MAY serve the stored centroids of the listed profiles, as a static
+site does (see [Embeddings](embeddings.md)): an `index.json` and a blob, at
+`GET /collection/embeddings/index.json` and the blob its `file` field names.
+When it does, `artifacts` links both (`rel` `embedding_index` and `centroids`,
+each with an absolute `href`) and `backend_spec` and `dim` are set. Otherwise
+`artifacts` is `[]`, both fields are `null`, and a client ranks by calling
+`/match`. The rows MUST come from this caller's cards: a profile the caller may
+not see MUST NOT have a row. A server need not include a `probe`.
+
+`Cache-Control: private, no-store` on the bundle and on both centroid files:
+they depend on who asked.
 
 ---
 

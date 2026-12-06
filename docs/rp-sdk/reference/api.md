@@ -631,10 +631,9 @@ response into a `ResolveResult` for you.
 The same listing as `GET /api/v1/profiles`, in the **collection bundle** shape a
 static site publishes. It exists for a browser client whose home view fetches a
 *document* rather than calling an API, so one build reads a hosted registry and
-a rendered directory of files without knowing which it is talking to. It is not
-identical to the static `collection.jsonld`: this dynamic bundle carries no
-centroids (see the `artifacts` row below) and a client ranks against it by
-calling `/match`, while the static file carries the centroids inline.
+a rendered directory of files without knowing which it is talking to. Like the
+static `collection.jsonld`, it links the centroids of its cards when the store
+keeps them (see the `artifacts` row below).
 
 **Response 200**, a collection bundle:
 
@@ -645,7 +644,8 @@ calling `/match`, while the static file carries the centroids inline.
 | `generator` | string | `researcher-profiles/<version>`. |
 | `count` | integer | Number of cards. |
 | `cards` | list | One per visible profile: the `ProfileSummary` fields plus `base`. |
-| `backend_spec` / `dim` / `artifacts` | null / null / `[]` | No centroid blob is served over HTTP: it is derived from `.cache/`, a hard floor. Clients fall back to server-side `/match`. |
+| `backend_spec` / `dim` | string / integer | The centroids' model and dimension; `null` when `artifacts` is empty. |
+| `artifacts` | list | When any card's profile has a stored centroid: `rel: "centroids"` (`.../api/v1/collection/embeddings/centroids.bin`, with `bytes` and `sha256`) and `rel: "embedding_index"` (`.../api/v1/collection/embeddings/index.json`). Otherwise `[]`, and clients rank with `/match`. Only a store that keeps the stacked matrix (SQL) serves them; a directory store publishes its centroids with `rp site`. |
 
 Each card's `base` is the absolute `.../api/v1/profiles/{slug}/content/`, the
 URL that `profile.jsonld` and every relative `contentUrl` resolve from. It is
@@ -660,6 +660,37 @@ caller, computed by the same walk. `Cache-Control: private, no-store`: who is in
 the list depends on who asked.
 
 **Status codes:** `200`.
+
+---
+
+### GET /api/v1/collection/embeddings/index.json
+
+The index of the caller's centroid blob, in the format `rp site` writes to
+`collection/embeddings/index.json`: `backend_spec`, `file` (`centroids.bin`),
+`dim`, `count`, `rows` (slugs, in blob order), `sha256` of the blob, and the
+fixed layout fields. No `probe`. The rows are the profiles whose cards
+`GET /api/v1/collection.json` gives the same caller and that have a stored
+centroid, in slug order. A centroid averages every chunk, private ones included,
+which one vector cannot give back (spec: embeddings section 6).
+
+The matrix is read once per store write (`store.centroids.stacked()`, one
+`SELECT` of `rp_profile_vectors`); only the choice of rows runs per request.
+`Cache-Control: private, no-store`.
+
+**Status codes:** `200`; `404` when no profile the caller may see has a centroid.
+
+---
+
+### GET /api/v1/collection/embeddings/centroids.bin
+
+The centroids themselves: `count x dim` little-endian float32, L2-normalized,
+rows in the order of `index.json`'s `rows`. Its SHA-256 is the index's `sha256`
+and the bundle's `centroids` artifact `sha256`, so a client can tell that the
+two files it fetched match. The name is fixed (not the static site's
+`<backend>.bin`) so a host's cache purge can name it; clients resolve it through
+`index.json`'s `file`. `Cache-Control: private, no-store`.
+
+**Status codes:** `200`; `404` as above.
 
 ---
 

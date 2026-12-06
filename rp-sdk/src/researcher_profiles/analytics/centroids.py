@@ -44,6 +44,9 @@ class CentroidManager:
         #: The roster generation ``_matrix`` was computed at. Not a slug list:
         #: a rename leaves the slugs identical and the rows wrong.
         self._matrix_generation: int | None = None
+        #: ``(store generation, stacked())``, so a reader never pairs one
+        #: generation with another's rows.
+        self._stacked_memo: tuple[int, "tuple[str, list[str], np.ndarray] | None"] | None = None
         self._backend = None
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
@@ -80,10 +83,32 @@ class CentroidManager:
             return roster, cached
         return roster, self._compute(roster)
 
+    def stacked(self) -> "tuple[str, list[str], np.ndarray] | None":
+        """``(backend_spec, slugs, matrix)`` from the store's stacked matrix, or ``None``.
+
+        What a server publishes as the collection's centroid blob: one row per
+        profile that holds a centroid, slug-ordered and L2-normalized. Only a
+        store that keeps the whole matrix answers (SQL: one ``SELECT`` of
+        ``rp_profile_vectors``, and no profile is loaded). A directory store
+        keeps none; ``rp site`` publishes its centroids instead. Memoized until
+        the store's write generation moves.
+        """
+        generation = getattr(self._store, "generation", 0)
+        memo = self._stacked_memo
+        if memo is not None and memo[0] == generation:
+            return memo[1]
+        store = require_vector_store(self._store)
+        stacked = store.centroids_matrix()
+        backend = store.backend_spec if stacked is not None else None
+        result = (backend, stacked[0], stacked[1]) if stacked is not None and backend else None
+        self._stacked_memo = (generation, result)
+        return result
+
     def invalidate(self) -> None:
-        """Drop the in-memory matrix and unlink the ``.npz``."""
+        """Drop the in-memory matrices and unlink the ``.npz``."""
         self._matrix = None
         self._matrix_generation = None
+        self._stacked_memo = None
         cp = self.cache_path
         if cp is not None and cp.exists():
             try:

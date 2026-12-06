@@ -503,6 +503,44 @@ class TestSqlStoreVectors:
         assert np.allclose(store.centroid("ada-lovelace"), published.centroid(), atol=1e-6)
 
 
+def test_served_centroids_match_the_static_site_and_never_include_a_hidden_profile(
+    sql_store, published_site, make_api_client
+):
+    """``/collection.json`` links the stored centroids, in the static site's format,
+    for exactly the cards this caller is given."""
+    from researcher_profiles.api.deps import TierFloor
+
+    c = make_api_client(sql_store, token="op")
+    bundle = c.get("/api/v1/collection.json").json()
+    links = {a["rel"]: a["href"] for a in bundle["artifacts"]}
+    index = c.get(links["embedding_index"]).json()
+    blob = c.get(links["centroids"]).content
+
+    static_dir = published_site / "collection" / "embeddings"
+    static = json.loads((static_dir / "index.json").read_text())
+    for key in ("backend_spec", "dim", "count", "rows", "normalized", "row_key", "dtype"):
+        assert index[key] == static[key], key
+    static_blob = np.frombuffer((static_dir / static["file"]).read_bytes(), "<f4")
+    assert np.allclose(np.frombuffer(blob, "<f4"), static_blob, atol=1e-5)
+    assert (bundle["backend_spec"], bundle["dim"]) == (index["backend_spec"], index["dim"])
+
+    # Hide grace-hopper from an anonymous caller: her card and her row both go.
+    c.app.state.hooks.profile_tier_floor = lambda caller, prof, slug: TierFloor(
+        "private" if slug == "grace-hopper" else None
+    )
+    bundle = c.get("/api/v1/collection.json").json()
+    assert [card["slug"] for card in bundle["cards"]] == ["ada-lovelace"]
+    index = c.get(links["embedding_index"]).json()
+    blob = c.get(links["centroids"]).content
+    assert index["rows"] == ["ada-lovelace"] and index["count"] == 1
+    assert np.allclose(np.frombuffer(blob, "<f4"), sql_store.centroid("ada-lovelace"), atol=1e-6)
+    centroids = next(a for a in bundle["artifacts"] if a["rel"] == "centroids")
+    assert centroids["sha256"] == index["sha256"]
+    # The operator is past the floor and still gets both rows.
+    op = {"Authorization": "Bearer op"}
+    assert c.get(links["embedding_index"], headers=op).json()["count"] == 2
+
+
 # ---------------------------------------------------------------------------
 # The flat reader, byte-constructible
 # ---------------------------------------------------------------------------

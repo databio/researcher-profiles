@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `GET /health` is replaced by `GET /livez` and `GET /readyz`; the body no longer shows the store location or a count.
+- `GET /collection.json` MAY link the centroids of its cards (`artifacts`, `backend_spec`, `dim`), served at `GET /collection/embeddings/index.json` and the blob it names. A profile the caller may not see MUST NOT have a row.
 
 ## 0.3.1 - 2026-12-01
 

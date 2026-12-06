@@ -211,10 +211,18 @@ async function runRegistryChecks(
   if (data.dim && data.count && data.artifacts) {
     const artifacts = data.artifacts as Array<{ rel: string; href: string }>;
     const centroidArtifact = artifacts.find((a) => a.rel === "centroids");
+    const indexArtifact = artifacts.find((a) => a.rel === "embedding_index");
     if (centroidArtifact) {
       const centroidUrl = new URL(centroidArtifact.href, url).href;
       const binOutcome = await fetchBinary(centroidUrl);
-      const expectedBytes = (data.count as number) * (data.dim as number) * 4;
+      // A row per profile with a centroid, which can be fewer than the
+      // cards: the index says how many.
+      let rows = data.count as number;
+      if (indexArtifact) {
+        const idx = await fetchJson<{ count?: unknown }>(new URL(indexArtifact.href, url).href);
+        if (idx.ok && typeof idx.value.count === "number") rows = idx.value.count;
+      }
+      const expectedBytes = rows * (data.dim as number) * 4;
       const centroidCheck: CheckResult = {
         id: "registry-centroids",
         title: "Centroids Blob",
@@ -222,7 +230,7 @@ async function runRegistryChecks(
         passed: binOutcome.ok && binOutcome.value.byteLength === expectedBytes,
         message: binOutcome.ok
           ? binOutcome.value.byteLength === expectedBytes
-            ? `Centroids blob is correct size: ${expectedBytes} bytes (${data.count} x ${data.dim} x 4)`
+            ? `Centroids blob is correct size: ${expectedBytes} bytes (${rows} x ${data.dim} x 4)`
             : `Centroids blob size mismatch: expected ${expectedBytes}, got ${binOutcome.value.byteLength}`
           : `Failed to fetch centroids: ${binOutcome.detail}`,
         evidence: centroidUrl,

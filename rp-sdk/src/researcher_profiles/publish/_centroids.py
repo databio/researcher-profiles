@@ -55,6 +55,42 @@ def _collect_centroid(
     entries.append((prof.slug, flat.backend_spec, vec, probe))
 
 
+def centroid_index(
+    backend_spec: str,
+    file: str,
+    rows: list[str],
+    blob: bytes,
+    dim: int,
+    probe: dict | None = None,
+) -> dict[str, Any]:
+    """The ``index.json`` beside a stacked collection centroid blob (spec: embeddings section 3).
+
+    One definition for the static site's ``collection/embeddings/`` and a
+    server's ``GET /collection/embeddings/index.json``, so the two cannot
+    drift. ``rows`` are the slugs in blob order; ``blob`` is the L2-normalized,
+    little-endian float32 matrix.
+    """
+    import hashlib
+
+    index: dict[str, Any] = {
+        "backend_spec": backend_spec,
+        "file": file,
+        "dtype": "float32",
+        "byte_order": "little",
+        "dim": dim,
+        "count": len(rows),
+        "layout": "row_major",
+        "normalized": True,
+        "metric": "cosine",
+        "row_key": "slug",
+        "rows": list(rows),
+        "sha256": hashlib.sha256(blob).hexdigest(),
+    }
+    if probe:
+        index["probe"] = probe
+    return index
+
+
 def _write_collection_centroids(
     entries: list[tuple[str, str, Any, dict | None]],
     write: _Writer,
@@ -70,8 +106,6 @@ def _write_collection_centroids(
     """
     if not entries:
         return None
-    import hashlib
-
     from ..embeddings.flat import slugify_backend
 
     grouped = _majority_backend_centroids(entries, result)
@@ -82,22 +116,9 @@ def _write_collection_centroids(
     backend_file = f"{slugify_backend(majority)}.bin"
     collection_probe = _collection_probe(kept, probes, result)
 
-    index: dict[str, Any] = {
-        "backend_spec": majority,
-        "file": backend_file,
-        "dtype": "float32",
-        "byte_order": "little",
-        "dim": dim,
-        "count": len(kept),
-        "layout": "row_major",
-        "normalized": True,
-        "metric": "cosine",
-        "row_key": "slug",
-        "rows": [slug for slug, _ in kept],
-        "sha256": hashlib.sha256(blob).hexdigest(),
-    }
-    if collection_probe:
-        index["probe"] = collection_probe
+    index = centroid_index(
+        majority, backend_file, [slug for slug, _ in kept], blob, dim, collection_probe
+    )
 
     write(f"collection/embeddings/{backend_file}", blob)
     write("collection/embeddings/index.json", canonical_dumps(index))
@@ -107,7 +128,7 @@ def _write_collection_centroids(
         "dim": dim,
         "count": len(kept),
         "backend_file": backend_file,
-        "sha256": hashlib.sha256(blob).hexdigest(),
+        "sha256": index["sha256"],
         "blob_bytes": len(blob),
     }
 
