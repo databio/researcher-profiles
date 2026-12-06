@@ -757,6 +757,45 @@ class TestPushKeepsWithheld:
         for rel in (*_JANE_FULLTEXT, "personality/SOUL.md"):
             assert store.artifact_bytes(SLUG, rel)
 
+    def test_a_plan_changes_nothing_until_the_folder_does(
+        self, make_api_client, empty_sql_store, src
+    ):
+        """``changes_nothing``, which lets a caller skip an upload: true once the
+        server holds every file and manifest entry the push sends, false after
+        a file's bytes or a manifest entry change."""
+        import json as _json
+
+        from researcher_profiles.store import FilesystemProfileStore
+
+        # ``rp manifest --write``, as a build leaves the folder.
+        FilesystemProfileStore(src.parent).get(src.name).build_manifest(write=True)
+        push = functools.partial(
+            push_profile, "http://testserver", src, client=make_api_client(empty_sql_store)
+        )
+        assert not push(mode="merge", dry_run=True).plan.changes_nothing  # nothing there yet
+        push(mode="merge")
+        plan = push(mode="merge", dry_run=True).plan
+        assert plan.changes_nothing and plan.retagged == []
+
+        doc_path = src / "profile.jsonld"
+        doc = _json.loads(doc_path.read_text())
+        soul = next(
+            e
+            for slot in ("hasPart", "subjectOf")
+            for e in doc.get(slot) or []
+            if e["contentUrl"] == "personality/SOUL.md"
+        )
+        soul["name"] = "A renamed narrative"
+        doc_path.write_text(_json.dumps(doc))
+        plan = push(mode="merge", dry_run=True).plan
+        assert plan.retagged == ["personality/SOUL.md"] and not plan.changes_nothing
+        push(mode="merge")
+        assert push(mode="merge", dry_run=True).plan.changes_nothing
+
+        (src / "personality" / "SOUL.md").write_text("A rewritten narrative.")
+        plan = push(mode="merge", dry_run=True).plan
+        assert plan.paths("changed") == ["personality/SOUL.md"] and not plan.changes_nothing
+
     def _served_manifest(self, http) -> dict[str, dict]:
         """``{contentUrl: entry}`` from ``GET /profiles/{slug}/files``: the committed index."""
         resp = http.get(f"/api/v1/profiles/{SLUG}/files")

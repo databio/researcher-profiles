@@ -29,6 +29,12 @@ SPLICE_FEATURE = "manifest_splice"
 #: has not run).
 UNKNOWN_ROLE = "other"
 
+#: The two manifest slots, each a list of entries in ``profile.jsonld``.
+MANIFEST_SLOTS = ("hasPart", "subjectOf")
+
+#: Labels ``GET /files`` adds to each entry. No manifest records them.
+SERVER_ENTRY_LABELS = frozenset({"effective_visibility", "slot"})
+
 
 class PushRefused(Exception):
     """A preflight check (or the server) said no. Nothing was written.
@@ -172,11 +178,30 @@ class PushPlan:
     manifest_after: int = 0
     #: Local manifest entries with no file on disk (``cache/`` excluded).
     local_stale: list[str] = field(default_factory=list)
+    #: Local manifest entries the server lacks or records differently (another
+    #: role, size, digest, visibility or slot). Empty with ``only``, whose
+    #: archive carries the server's manifest.
+    retagged: list[str] = field(default_factory=list)
 
     @property
     def shrinks(self) -> bool:
         """Whether this push would leave the server indexing fewer artifacts."""
         return self.manifest_after < self.manifest_before
+
+    @property
+    def changes_nothing(self) -> bool:
+        """Whether the server already holds every file and manifest entry this push sends.
+
+        No file is added, changed or removed, the manifest does not shrink, and
+        every local manifest entry matches the server's. ``profile.jsonld``'s
+        other fields are not compared: a caller that skips the push on this
+        must know the document is current some other way.
+        """
+        return (
+            self.exists
+            and not (self.added or self.changed or self.removed or self.retagged)
+            and not self.shrinks
+        )
 
     def counts(self) -> dict[str, int]:
         """``{group: file count}`` for every group in :data:`PLAN_GROUPS` (``respliced`` overlaps ``kept``)."""
@@ -197,6 +222,7 @@ class PushPlan:
             "manifest_before": self.manifest_before,
             "manifest_after": self.manifest_after,
             "local_stale": self.local_stale,
+            "retagged": self.retagged,
         }
 
 
@@ -275,8 +301,35 @@ def _local_manifest_entries(src: Path) -> dict[str, dict]:
         doc = json.loads((src / PROFILE_DOCUMENT).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    entries = [*(doc.get("hasPart") or []), *(doc.get("subjectOf") or [])]
+    entries = [e for slot in MANIFEST_SLOTS for e in (doc.get(slot) or [])]
     return {e["contentUrl"]: e for e in entries if isinstance(e, dict) and e.get("contentUrl")}
+
+
+def _retagged(src: Path, remote: dict[str, dict]) -> list[str]:
+    """Local manifest entries the server lacks or records differently, slot included.
+
+    ``remote`` is :func:`_remote_manifest`'s map, whose entries carry the
+    :data:`SERVER_ENTRY_LABELS`; they are compared without them.
+    """
+    from ..api.upload import PROFILE_DOCUMENT
+
+    try:
+        doc = json.loads((src / PROFILE_DOCUMENT).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    out = []
+    for slot in MANIFEST_SLOTS:
+        for e in doc.get(slot) or []:
+            if not isinstance(e, dict) or not e.get("contentUrl"):
+                continue
+            theirs = remote.get(e["contentUrl"])
+            if (
+                theirs is None
+                or theirs.get("slot", slot) != slot
+                or {k: v for k, v in theirs.items() if k not in SERVER_ENTRY_LABELS} != e
+            ):
+                out.append(e["contentUrl"])
+    return sorted(out)
 
 
 def _local_stale_entries(src: Path) -> list[str]:
@@ -403,6 +456,7 @@ def _plan_push(
         manifest_before=len(remote),
         manifest_after=len(committed),
         local_stale=_local_stale_entries(src),
+        retagged=[] if only else _retagged(src, remote),
     )
 
 

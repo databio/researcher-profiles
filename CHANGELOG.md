@@ -11,6 +11,8 @@ and the parts follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### rp-sdk
 
+- A push plan names `retagged` manifest entries (ones the server lacks or records differently) and says `changes_nothing` when the server already holds every file and entry the push sends, so a caller can skip an upload after a dry run.
+- Importing `researcher_profiles.api` no longer builds the environment-driven app (or logs its OPEN MODE warning); `uvicorn researcher_profiles.api.app:app` builds it on first access.
 - The SQL store keeps list columns so listings never read a document; backfill once with `rp db rebuild-list-columns`.
 - List rows and single reads carry a per-caller `etag`; a matching `If-None-Match` answers 304 before the record loads.
 - `/health` is replaced by `/livez` (touches nothing; for container checks) and `/readyz` (503 when degraded).

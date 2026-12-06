@@ -268,15 +268,32 @@ def _build_default_app() -> FastAPI:
     )
 
 
-# ``None`` when no store is configured, so importing this module never fails.
-app: Optional[FastAPI]
-try:
-    # A retired env var name also counts, so build_store() raises its
-    # RetiredEnvVarError instead of silently leaving ``app = None``.
-    _configured = os.environ.get(PROFILES_ROOT_ENV_VAR) or os.environ.get(DATABASE_URL_ENV_VAR)
-    _retired_set = any(os.environ.get(name) for name in RETIRED_ENV_VARS)
-    app = _build_default_app() if (_configured or _retired_set) else None
-# Boundary: a misconfigured server must still import; log why it has no app.
-except Exception:  # pragma: no cover
-    logger.exception("could not build the default app from the environment")
-    app = None
+_default_app: Optional[FastAPI] = None
+_default_built = False
+
+
+def __getattr__(name: str) -> Optional[FastAPI]:
+    """``app``: the env-driven app (:func:`_build_default_app`), built on first access.
+
+    Lazy, so importing this module (every client of ``api.upload`` does,
+    through the package) never opens a store or logs the OPEN MODE warning;
+    ``uvicorn researcher_profiles.api.app:app`` reads the attribute, which
+    builds it. ``None`` when no store is configured.
+    """
+    if name != "app":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    global _default_app, _default_built
+    if not _default_built:
+        _default_built = True
+        try:
+            # A retired env var name also counts, so build_store() raises its
+            # RetiredEnvVarError instead of silently leaving ``app = None``.
+            configured = os.environ.get(PROFILES_ROOT_ENV_VAR) or os.environ.get(
+                DATABASE_URL_ENV_VAR
+            )
+            retired = any(os.environ.get(n) for n in RETIRED_ENV_VARS)
+            _default_app = _build_default_app() if (configured or retired) else None
+        # Boundary: a misconfigured server must still import; log why it has no app.
+        except Exception:  # pragma: no cover
+            logger.exception("could not build the default app from the environment")
+    return _default_app
