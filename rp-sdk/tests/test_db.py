@@ -881,6 +881,34 @@ class TestSoulOnlyVectors:
         assert empty_sql_store.centroid(pid).shape == (fake_backend.dim,)
 
 
+class TestAbstractOnlyFullVectors:
+    """A full record with papers but no summaries yet is indexed by its abstracts."""
+
+    def test_refresh_vectors_indexes_abstracts(self, tmp_path, fake_backend, empty_sql_store):
+        d = build_profile_dir(
+            tmp_path / "handed-over",
+            rid="0000-0002-1825-0097",
+            level="full",
+            personality=False,
+            summaries=False,
+            papers=[
+                {"paper_id": "a2020x", "title": "A", "abstract": "Variant calling."},
+                {"paper_id": "b2021y", "title": "B"},
+            ],
+        )
+        pid = empty_sql_store.import_directory(d)
+        assert empty_sql_store.refresh_vectors(pid) is True
+        with empty_sql_store.session() as s:
+            chunks = s.exec(select(ChunkVectorRow).where(ChunkVectorRow.profile_id == pid)).all()
+        assert [(c.source_type, c.source_id) for c in chunks] == [("paper_abstract", "a2020x")]
+        assert empty_sql_store.centroid(pid).shape == (fake_backend.dim,)
+        # Serve-time text recovery finds the same chunk, so search keeps the row.
+        from researcher_profiles.embeddings.chunking import enumerate_source_chunks
+
+        served = enumerate_source_chunks(empty_sql_store.get(pid))
+        assert [(c.source_type, c.source_id) for c in served] == [("paper_abstract", "a2020x")]
+
+
 class TestSeedOnlyVectors:
     """A student whose only chunks are private seeds still gets a centroid, and no chunk rows."""
 

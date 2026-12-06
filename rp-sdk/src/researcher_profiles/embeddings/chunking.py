@@ -368,8 +368,9 @@ def enumerate_source_chunks(
 
     A ``lite`` profile is indexed over paper abstracts (contaminated papers
     skipped) and any SOUL its owner wrote; ``full`` and ``deep`` over expertise, SOUL and summaries, and
-    ``deep`` adds grants, the CV and web pages. Every level adds the interest
-    seed papers (``seed_abstract``).
+    ``deep`` adds grants, the CV and web pages. A ``full`` or ``deep`` profile
+    with no summaries yet is indexed over its abstracts, as ``lite`` is.
+    Every level adds the interest seed papers (``seed_abstract``).
 
     ``corpus_only`` skips a summary whose paper is not in
     ``sources/papers.jsonld``. Off by default: the format does not require
@@ -400,7 +401,11 @@ def enumerate_source_chunks(
             if text:
                 out.extend(chunk_soul(text))
     else:
-        out.extend(_narrative_chunks(storage, want, level=level, corpus_only=corpus_only))
+        out.extend(
+            _narrative_chunks(
+                storage, want, level=level, corpus_only=corpus_only, build_state=build_state
+            )
+        )
     if "seed_abstract" in want:
         out.extend(_seed_chunks(storage))
     return out
@@ -421,7 +426,9 @@ def _lite_abstract_chunks(storage, build_state) -> list[Chunk]:
     return out
 
 
-def _narrative_chunks(storage, want, *, level: str, corpus_only: bool) -> list[Chunk]:
+def _narrative_chunks(
+    storage, want, *, level: str, corpus_only: bool, build_state=None
+) -> list[Chunk]:
     """A ``full``/``deep`` profile's expertise, SOUL, summaries and ``deep`` extras."""
     out: list[Chunk] = []
     if "expertise" in want:
@@ -432,13 +439,18 @@ def _narrative_chunks(storage, want, *, level: str, corpus_only: bool) -> list[C
         text = storage.load_soul()
         if text:
             out.extend(chunk_soul(text))
+    summaries = storage.load_summaries() if {"paper_summary", "paper_abstract"} & want else {}
     if "paper_summary" in want:
-        summaries = storage.load_summaries()
         corpus = _corpus_ids(storage) if corpus_only else None
         for paper_id in sorted(summaries):
             if corpus is not None and paper_id not in corpus:
                 continue
             out.extend(chunk_summary(summaries[paper_id], paper_id))
+    if "paper_abstract" in want and not summaries:
+        # No summaries yet (a record that came with its papers only, or a build
+        # that stopped before them): its abstracts stand in, so a profile with
+        # abstracts is never left with nothing to match on.
+        out.extend(_lite_abstract_chunks(storage, build_state))
     if level == "deep":
         if "grant" in want:
             for i, entry in enumerate(_collection_entries(storage, "sources/grants.jsonld")):
