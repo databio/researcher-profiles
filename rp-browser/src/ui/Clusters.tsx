@@ -3,6 +3,41 @@ import { useStore } from "../store";
 import { getGroups, getCentroidsForGroup } from "../model/groups";
 import { kmeans, type ClusterAssignment } from "../vec/ops";
 import { navigate } from "../router";
+import { HelpButton } from "./HelpButton";
+
+/** The page heading, with the "?" that explains what the page does. */
+function ClustersHeading() {
+  return (
+    <div className="page-heading">
+      <h2>Clusters</h2>
+      <HelpButton title="About Clusters">
+        <p>
+          Clusters groups the profiles you can see by how alike their research is.
+        </p>
+        <p>
+          Each profile has an <em>embedding</em>: a list of numbers summarizing its
+          research, built from its narrative, expertise and paper summaries.
+          Profiles with similar research have similar numbers, and this page puts
+          the closest ones together (k-means clustering).
+        </p>
+        <ul>
+          <li>
+            Move the <strong>Clusters (k)</strong> slider for more, smaller groups
+            or fewer, larger ones.
+          </li>
+          <li>
+            Each group is named after its most typical member, the profile nearest
+            its center, which is highlighted. Click any name to open that profile.
+          </li>
+          <li>
+            The groups are made on the spot and have no labels. They can change as
+            profiles are updated.
+          </li>
+        </ul>
+      </HelpButton>
+    </div>
+  );
+}
 
 export function Clusters() {
   // Centroids land after the cards (a second fetch), so the groups depend on both.
@@ -17,7 +52,7 @@ export function Clusters() {
   if (groupsWithCentroids.length === 0) {
     return (
       <div>
-        <h2>Clusters</h2>
+        <ClustersHeading />
         <p className="page-info">
           {cards.length} profiles loaded but no embedding centroids available.
           Add a source that publishes a collection bundle with embeddings.
@@ -28,7 +63,7 @@ export function Clusters() {
 
   return (
     <div>
-      <h2>Clusters</h2>
+      <ClustersHeading />
       {groupsWithCentroids.length > 1 && (
         <p className="page-hint">
           Multiple embedding backends loaded. Vectors from different backends are

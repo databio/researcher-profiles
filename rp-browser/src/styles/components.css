@@ -1366,6 +1366,75 @@
 
 /* === PAGE-LEVEL SHARED (clusters, topics) =============================== */
 
+.page-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.help-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 1px solid var(--rp-color-border);
+  border-radius: var(--radius-full);
+  background: var(--rp-color-surface);
+  color: var(--rp-color-fg-subtle);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.help-button:hover {
+  color: var(--rp-color-fg);
+  border-color: var(--rp-color-fg-subtle);
+}
+
+.help-dialog {
+  width: min(32rem, calc(100vw - 2rem));
+  padding: 0;
+  border: 1px solid var(--rp-color-border);
+  border-radius: var(--radius-lg);
+  background: var(--rp-color-surface);
+  color: var(--rp-color-fg);
+  box-shadow: var(--shadow-xl);
+}
+
+.help-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.4);
+}
+
+.help-dialog__body {
+  padding: var(--space-5) var(--space-6);
+  font-size: var(--font-size-sm);
+  font-weight: normal;
+  line-height: 1.55;
+}
+
+.help-dialog__body p,
+.help-dialog__body ul {
+  margin: 0 0 var(--space-3);
+}
+
+.help-dialog__body ul {
+  padding-left: var(--space-5);
+  list-style: disc;
+}
+
+.help-dialog__title {
+  margin: 0 0 var(--space-3);
+  font-size: var(--font-size-lg);
+}
+
+.help-dialog__footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--space-4);
+}
+
 .page-empty {
   color: var(--rp-color-muted);
   font-style: italic;
