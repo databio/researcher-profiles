@@ -282,7 +282,7 @@ class SqliteEmbeddingIndex:
         existing_backend = existing_meta.get("backend_name")
         existing_dim = existing_meta.get("embedding_dim")
         # Exact on the stored label: a tei: encoder writes fastembed:, so it
-        # updates a fastembed: index in place, while st: still refuses.
+        # updates a fastembed: index in place, while an old st: index still refuses.
         label = stored_name_of(be)
         mismatch = (existing_backend and existing_backend != label) or (
             existing_dim and int(existing_dim) != int(be.dim)

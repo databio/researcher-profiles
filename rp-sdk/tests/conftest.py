@@ -148,24 +148,20 @@ def golden(tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def _no_real_embedding_model(request, monkeypatch):
-    """Fail any non-integration test that loads a real sentence-transformers model."""
+    """Fail any non-integration test that loads a real local embedding model."""
     if request.node.get_closest_marker("integration"):
         yield
         return
-    try:
-        from researcher_profiles.embeddings.backends import SentenceTransformerBackend
-    except ImportError:
-        yield
-        return
+    from researcher_profiles._vendor.embedclient import _local
+
     tried: list[str] = []
 
-    def _refuse(self):
-        if self._model is not None:  # a test-planted double, not a real load
-            return self._model
-        tried.append(self.model_name)
-        raise RuntimeError(f"unit test tried to load real model {self.model_name!r}")
+    def _refuse(kind, model, engine, opts):
+        tried.append(model)
+        raise RuntimeError(f"unit test tried to load real model {model!r}")
 
-    monkeypatch.setattr(SentenceTransformerBackend, "_load", _refuse)
+    monkeypatch.setattr(_local, "_build", _refuse)
+    monkeypatch.setattr(_local, "_CACHE", {})
     yield
     # Callers catch Exception around backend loads, so the raise alone could be swallowed.
     assert not tried, f"real embedding model requested: {tried}; use the fake_backend fixture"
@@ -193,7 +189,7 @@ def concept_backend(use_backend) -> ConceptBackend:
 def tei_server(monkeypatch) -> TeiEmulator:
     """A TEI server double behind every ``tei:`` backend; no network, no real sleeps.
 
-    Clears the ``RESEARCHER_PROFILES_EMBEDDING_*`` variables (``use_tei_env``
+    Clears the ``RESEARCHER_PROFILES_EMBEDDING_*`` and ``EMBEDDING_*`` variables (``use_tei_env``
     sets them), routes the shared clients to the emulator, records retry waits
     on a fake clock, and empties the query-encoder caches. Do not combine with
     ``fake_backend`` / ``concept_backend``: they replace ``get_backend``.
@@ -202,30 +198,32 @@ def tei_server(monkeypatch) -> TeiEmulator:
 
     import httpx
 
+    from researcher_profiles._vendor import embedclient
+    from researcher_profiles._vendor.embedclient import _client
     from researcher_profiles.api import _semantic
-    from researcher_profiles.embeddings import backends
 
     for name in list(os.environ):
-        if name.startswith("RESEARCHER_PROFILES_EMBEDDING_"):
+        if name.startswith(("RESEARCHER_PROFILES_EMBEDDING_", "EMBEDDING_")):
             monkeypatch.delenv(name)
     emulator = TeiEmulator()
-    backends.reset_tei_connections()
-    monkeypatch.setattr(backends, "_TEI_TRANSPORT", httpx.MockTransport(emulator))
-    monkeypatch.setattr(backends, "_sleep", emulator.sleep)
-    monkeypatch.setattr(backends, "_monotonic", emulator.clock)
+    embedclient.reset_connections()
+    monkeypatch.setattr(_client, "_TRANSPORT", httpx.MockTransport(emulator))
+    monkeypatch.setattr(_client, "_sleep", emulator.sleep)
+    monkeypatch.setattr(_client, "_monotonic", emulator.clock)
     monkeypatch.setattr(_semantic, "_backends", {})
     monkeypatch.setattr(_semantic, "_query_cache", {})
 
-    # In tei: mode no local model may load; callers catch Exception around
-    # loads, so the refusal is also recorded and asserted at teardown.
-    def _refuse(self):
-        emulator.local_loads.append(self.name)
-        raise RuntimeError(f"tei mode tried to load the local model {self.name!r}")
+    # In tei: mode no local model may load: the autouse fixture above refuses
+    # one, and this records it so the refusal cannot be swallowed.
+    from researcher_profiles._vendor.embedclient import _local
 
-    for cls in (backends.FastEmbedBackend, backends.SentenceTransformerBackend):
-        monkeypatch.setattr(cls, "_load", _refuse)
+    def _refuse(kind, model, engine, opts):
+        emulator.local_loads.append(model)
+        raise RuntimeError(f"tei mode tried to load the local model {model!r}")
+
+    monkeypatch.setattr(_local, "_build", _refuse)
     yield emulator
-    backends.reset_tei_connections()
+    embedclient.reset_connections()
     assert not emulator.local_loads, f"local model loaded in tei mode: {emulator.local_loads}"
 
 

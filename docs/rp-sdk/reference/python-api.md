@@ -16,7 +16,7 @@ managers, and the export idempotency contract, see the developer notes in
 |---|---|---|
 | Schema models, `ResearcherProfile`, OpenAlex parser | `researcher_profiles` | core |
 | `resolve_person` | `researcher_profiles.resolve` | core |
-| `prof.index` (`SqliteEmbeddingIndex`), `store.match` / `.centroids` / `.indexes` | `researcher_profiles.embeddings`, `researcher_profiles.analytics` | `[vectors,st]` |
+| `prof.index` (`SqliteEmbeddingIndex`), `store.match` / `.centroids` / `.indexes` | `researcher_profiles.embeddings`, `researcher_profiles.analytics` | `[vectors,fastembed]` |
 | `prof.persona` (`ask` / `review` / `innovate` / `riff` / `chat`) | `researcher_profiles.generative` | `[llm]` |
 | `ApiArtifactStorage`, `StaticArtifactStorage`, `.from_api()`, `.from_url()`, `rank_against()`, `resolve_rid()` | `researcher_profiles.client` | `[client]` |
 | `ProfileStore` (protocol), `FilesystemProfileStore` | `researcher_profiles.store` | core |
@@ -144,7 +144,7 @@ detector. The idempotency contract behind `content_hash` is explained in
 
 There is no aggregate object over a store: a collection of profiles *is* the
 store. The three cross-profile concerns hang off it as accessors, the same way
-`prof.cite` hangs off a profile. They require the `[vectors,st]` extras (they
+`prof.cite` hangs off a profile. They require the `[vectors,fastembed]` extras (they
 need `numpy`) and are imported on first access, so a core-only install still
 uses the store for everything else.
 
@@ -233,7 +233,7 @@ available in core.
 ## Embeddings store
 
 `researcher_profiles.embeddings` is a per-profile vector store. It requires
-the `[vectors,st]` extras.
+the `[vectors,fastembed]` extras.
 
 ::: researcher_profiles.embeddings.cache.SqliteEmbeddingIndex
     options:

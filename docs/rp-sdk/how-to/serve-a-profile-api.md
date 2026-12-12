@@ -5,7 +5,7 @@ you need programmatic access, cross-profile search/match, or the persona
 endpoints.
 
 !!! info "Prerequisites"
-    - `researcher-profiles[api,vectors,st]`
+    - `researcher-profiles[api,vectors,fastembed]`
     - A directory of profiles (one subdirectory per profile, each with `profile.jsonld`)
 
 To call the server from Python or curl, see

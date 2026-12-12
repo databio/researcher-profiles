@@ -1,10 +1,10 @@
 # How to build and search the embeddings index
 
-The `[vectors,st]` extras add a per-profile vector store and semantic search over
+The `[vectors,fastembed]` extras add a per-profile vector store and semantic search over
 a researcher's corpus, plus cross-profile ranking via `store.match`.
 
 !!! info "Prerequisites"
-    - `researcher-profiles[vectors,st]`
+    - `researcher-profiles[vectors,fastembed]`
     - A profile directory with `personality/` and `sources/summaries/` content
 
 The index lives inside the profile at `.cache/embeddings.sqlite`, so it travels
@@ -39,13 +39,13 @@ p.index.build(force=True)
 ```bash
 rp index path/to/jane-doe
 rp index path/to/jane-doe --force
-rp index path/to/jane-doe --backend st:all-MiniLM-L6-v2
+rp index path/to/jane-doe --backend fastembed:all-MiniLM-L6-v2
 ```
 
 Expected output:
 
 ```
-backend=st:all-MiniLM-L6-v2 added=4 updated=0 skipped=0 removed=0 duration=5.17s
+backend=fastembed:all-MiniLM-L6-v2 added=4 updated=0 skipped=0 removed=0 duration=5.17s
 ```
 
 ## Search one profile
@@ -113,7 +113,7 @@ directory.
 
 ## Backends
 
-The default backend is a sentence-transformers model (`st:all-MiniLM-L6-v2`). The
+The default backend is a local ONNX model (`fastembed:all-MiniLM-L6-v2`). The
 first build downloads the model. Override the backend per build with the
 `backend=` argument / `--backend` flag, or globally with the
 `RESEARCHER_PROFILES_EMBEDDING_BACKEND` environment variable. An index records the

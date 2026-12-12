@@ -507,7 +507,7 @@ class TeiEmulator:
     then :attr:`embed_default` (``None``: real vectors) answers the rest;
     :attr:`info_answer` (``None``: the body) answers every ``/info``.
 
-    :meth:`sleep` and :meth:`clock` stand in for the backend's ``_sleep`` and
+    :meth:`sleep` and :meth:`clock` stand in for embedclient's ``_sleep`` and
     ``_monotonic``: time moves only when the backend sleeps, and every wait is
     kept in :attr:`sleeps`.
     """
@@ -580,12 +580,12 @@ def tei_answer(status: int, *, json_body: Any = None, headers: Mapping[str, str]
     return _answer
 
 
-def use_tei_env(mp, *, key: str | None = None, url: str = TEI_URL) -> None:
+def use_tei_env(mp, *, key: str | None = None, url: str | None = TEI_URL) -> None:
     """Set the environment a ``tei:all-MiniLM-L6-v2`` process runs with."""
     mp.setenv("RESEARCHER_PROFILES_EMBEDDING_BACKEND", "tei:all-MiniLM-L6-v2")
-    mp.setenv("RESEARCHER_PROFILES_EMBEDDING_DENSE_URL", url)
-    if key is not None:
-        mp.setenv("RESEARCHER_PROFILES_EMBEDDING_API_KEY", key)
+    if url is not None:
+        mp.setenv("EMBEDDING_DENSE_URL", url)
+    mp.setenv("EMBEDDING_API_KEY", key if key is not None else "ems_test")
 
 
 def fake_llm_response(

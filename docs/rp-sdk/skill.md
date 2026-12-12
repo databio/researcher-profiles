@@ -82,7 +82,7 @@ rp search profiles/jane-doe "chromatin accessibility" -k 5
 rp search profiles/jane-doe "methods" --type expertise
 ```
 
-Requires `[vectors,st]`. Hits come back ranked by cosine similarity with their
+Requires `[vectors,fastembed]`. Hits come back ranked by cosine similarity with their
 source, section, and a text preview. Details:
 [Build and search the embeddings index](how-to/embeddings-index.md).
 

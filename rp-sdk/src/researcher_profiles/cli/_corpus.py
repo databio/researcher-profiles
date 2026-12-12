@@ -27,12 +27,14 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
         "Build the embedding index for a profile",
         f"rp index {_EG_SLUG}",
         f"rp index {_EG_SLUG} --force",
-        "rp index ./profiles/voss-elena --backend st:all-MiniLM-L6-v2",
+        "rp index ./profiles/voss-elena --backend fastembed:all-MiniLM-L6-v2",
     )
     p_index.add_argument("profile", help="A profile directory, a rid, or a slug")
     _add_root(p_index, "Profiles root (for a rid/slug)")
     p_index.add_argument("--force", action="store_true", help="Drop and rebuild")
-    p_index.add_argument("--backend", default=None, help="Backend spec, e.g. st:all-MiniLM-L6-v2")
+    p_index.add_argument(
+        "--backend", default=None, help="Backend spec, e.g. fastembed:all-MiniLM-L6-v2"
+    )
 
     p_export = add_subcommand(
         sub,
@@ -189,13 +191,10 @@ def _cmd_index(args: argparse.Namespace) -> int:
         print(f"rp index: {e}", file=sys.stderr)
         print(
             "A backend spec is 'kind:model', where kind is one of:\n"
-            "  st:<model>      sentence-transformers, run locally\n"
             "  fastembed:<model>  ONNX via fastembed, run locally, no torch\n"
-            "  tei:<model>     a TEI server (RESEARCHER_PROFILES_EMBEDDING_DENSE_URL); "
+            "  tei:<model>     a TEI server (EMBEDDING_URL, EMBEDDING_API_KEY); "
             "stored as fastembed:<model>\n"
-            "  openai:<model>  OpenAI embeddings\n"
-            "  voyage:<model>  Voyage embeddings\n"
-            "  rp index <profile> --backend st:all-MiniLM-L6-v2",
+            "  rp index <profile> --backend fastembed:all-MiniLM-L6-v2",
             file=sys.stderr,
         )
         return EXIT_USAGE

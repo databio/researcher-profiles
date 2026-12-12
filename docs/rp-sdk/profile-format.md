@@ -330,7 +330,7 @@ profile `deep` rather than `full`.
 
 ### `.cache/embeddings.sqlite`
 
-An optional per-profile vector index built by the `[vectors,st]` extras. It stores
+An optional per-profile vector index built by the `[vectors,fastembed]` extras. It stores
 chunk-level embeddings of the expertise sections, the SOUL document, and each
 paper summary, along with index metadata (the backend name, schema version, build
 timestamp). Because it lives inside the profile directory, the profile remains
@@ -368,7 +368,7 @@ validator in any language.
 
 As an SDK, the package gives you everything you can do with a conforming
 profile: load and inspect it (`ResearcherProfile`), collect many of them
-(`ProfileStore`), search over them (the `[vectors,st]` extras), serve them over
+(`ProfileStore`), search over them (the `[vectors,fastembed]` extras), serve them over
 HTTP (the `[api]` extra), consume them remotely (the `[client]` extra), generate
 grounded text as the researcher (the `[llm]` extra), and load them into a
 relational database (the `[sql]` extra).

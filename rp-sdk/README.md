@@ -17,7 +17,7 @@ pip install -e ./rp-sdk
 ```
 
 Optional extras attach to the second command, for example
-`pip install -e "./rp-sdk[vectors,st]"`.
+`pip install -e "./rp-sdk[vectors,fastembed]"`.
 
 See the [install guide](https://github.com/databio/researcher-profiles/tree/master/docs/rp-sdk/index.md) for optional extras (embeddings, HTTP API, SQL store, LLM persona).
 

@@ -7,7 +7,7 @@ into the system prompt and grounding the response in retrieved evidence from the
 corpus.
 
 !!! info "Prerequisites"
-    - `researcher-profiles[llm,vectors,st]`
+    - `researcher-profiles[llm,vectors,fastembed]`
     - `ANTHROPIC_API_KEY` environment variable
     - A persona-ready profile (`full`/`deep` with `expertise.md` and `SOUL.md`)
     - Built embedding index (optional but recommended)

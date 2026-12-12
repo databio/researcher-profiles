@@ -17,8 +17,8 @@ rp where voss-elena           # path to one profile (accepts a slug OR an ORCID)
 rp validate <profile>      # does the profile conform to the format?
 rp render <profile>        # render index.html + refresh the manifest, in place
 rp publish <profiles> -o DIR  # the static folder one audience may see (--who)
-rp index <profile>         # build/update the embedding index  ([vectors,st])
-rp search <profile> "..."  # query that index                  ([vectors,st])
+rp index <profile>         # build/update the embedding index  ([vectors,fastembed])
+rp search <profile> "..."  # query that index                  ([vectors,fastembed])
 rp export <profile>        # one text blob + metadata, for a knowledge base
 ```
 

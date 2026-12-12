@@ -101,9 +101,8 @@ jobs:
         # [topics] and [sql] are here on purpose. Without them, scikit-learn and
         # sqlmodel are absent and four tests skip: topic clustering and the
         # SQLModel relational mirror would go unexercised in CI. They cost ~190 MB
-        # and all four pass. Still deliberately absent: [st], because
-        # sentence-transformers drags in torch (~6 GB, mostly CUDA), and the tests
-        # that need a real encoder are `integration`-marked and deselected anyway.
+        # and all four pass. Still deliberately absent: [fastembed], because
+        # it downloads a model, and the tests that need a real encoder are `integration`-marked and deselected anyway.
         run: pip install -e "./rp-sdk[dev,topics,sql]"
 
       - name: Python suite

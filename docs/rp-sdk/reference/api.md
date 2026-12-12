@@ -23,7 +23,7 @@ directory, each profile is a slug-named subdirectory containing a
 `/livez` and `/readyz` routes live at the root and are unauthenticated. The
 default bind is `127.0.0.1:8109`.
 
-The `[api]` extra needs the `[vectors,st]` tier at runtime to answer `/search` and
+The `[api]` extra needs the `[vectors,fastembed]` tier at runtime to answer `/search` and
 `/api/v1/match`. Install the server with the `api,vectors,st` extras; see the
 [SDK overview](../index.md#install) for the checkout install.
 
@@ -80,17 +80,15 @@ app = create_app(SqlProfileStore("postgresql+psycopg://user@host/db"))
 | `ANTHROPIC_API_KEY` | required for `ask`/`review`/`innovate`/`riff` | Read by the Anthropic SDK at call time. Not validated at startup; a missing key surfaces as a 500 from the affected endpoint. |
 | `RESEARCHER_PROFILES_REFUSAL_THRESHOLD` | optional | Float in `[0, 1]`, default `0.4`. Top-search-score below this makes `ask`/`review` refuse when `strict_corpus=true`. |
 | `RESEARCHER_PROFILES_EMBEDDING_BACKEND` | optional | Embedding backend spec used when opening or rebuilding an index. `tei:<model>` (for example `tei:all-MiniLM-L6-v2`) embeds on a TEI server such as Embed API; its vectors are stored as `fastembed:<model>`. |
-| `RESEARCHER_PROFILES_EMBEDDING_DENSE_URL` | required for the `tei` embedding backend | TEI base URL for one model, for example `https://embed.databio.org/tei/all-MiniLM-L6-v2`. Never read from a backend spec. |
-| `RESEARCHER_PROFILES_EMBEDDING_API_KEY` | optional | Bearer key for the `tei` backend. Without it requests go unauthenticated, and Embed API answers 401. Never logged. |
-| `RESEARCHER_PROFILES_EMBEDDING_TIMEOUT` | optional | Seconds one `tei` batch request (at most 64 texts) may take, retry waits included. Default 60. A one-text call (a query) gets `min(5, this)`. |
+| `EMBEDDING_URL` | required for the `tei` embedding backend | Root of the embedding service, for example `https://embed.databio.org`; the model's route is added. `EMBEDDING_DENSE_URL` instead names the full base of one model (`https://embed.databio.org/tei/all-MiniLM-L6-v2`) and wins. Never read from a backend spec. |
+| `EMBEDDING_API_KEY` | required for the `tei` backend | Bearer key. Never logged. |
+| `EMBEDDING_TIMEOUT` | optional | Seconds one `tei` batch request (at most 64 texts) may take, retry waits included. Default 60. |
+| `EMBEDDING_QUERY_TIMEOUT` | optional | Seconds a one-text call (a query) may take. Default 5, never more than `EMBEDDING_TIMEOUT`. |
 | `RESEARCHER_PROFILES_DISABLE_INDEX` | optional | If `"1"`, disables index builds. |
 | `RESEARCHER_PROFILES_MAX_UPLOAD_MB` | optional | Size cap (MB) for `PUT /api/v1/profiles/{slug}` pushes. Default 50. |
 | `RESEARCHER_PROFILES_MATCH_MIN_RANKED_FRACTION` | optional | Float, default `0` (disabled). Minimum `ranked_profiles / total_profiles` `/match` must clear before it fails with a 503 instead of returning a suspiciously thin result. |
 | `RESEARCHER_PROFILES_ACCEPT_FULLTEXT` | optional | If unset/false, `PUT /api/v1/profiles/{slug}` strips any `paper_fulltext`-role artifact from the uploaded archive instead of storing it. |
 | `RESEARCHER_PROFILES_LLM_TIMEOUT` | optional | Seconds. Timeout for the Anthropic SDK call behind `ask`/`review`/`innovate`/`riff`. |
-| `RESEARCHER_PROFILES_EMBEDDING_DEVICE` | optional | Overrides the auto-detected device (`cpu`/`cuda`/`mps`) for the `st` local encoder backend. |
-| `OPENAI_API_KEY` | required for the `openai` embedding backend | Read at call time; unset raises `MissingEmbeddingBackendError`. |
-| `VOYAGE_API_KEY` | required for the `voyage` embedding backend | Read at call time; unset raises `MissingEmbeddingBackendError`. |
 | `SOURCE_DATE_EPOCH` | optional | Unix timestamp. When set, every generated `dateModified` and `generated_at` uses it instead of the current time, for reproducible builds. |
 
 ### SDK and CLI environment variables

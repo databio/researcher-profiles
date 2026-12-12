@@ -40,23 +40,10 @@ dependencies = [
 [project.optional-dependencies]
 # Serving the API additionally needs a vector tier (and, for the remote client
 # used by tests/tooling, `client`) at runtime. The full server install with a
-# local encoder is `researcher-profiles[api,vectors,st]`.
-#
-# The encoder tiers are split from the store because `st` pulls
-# sentence-transformers -> torch, which is ~6 GB installed (and ~4.4 GB of that
-# is NVIDIA CUDA libraries that do nothing on a CPU-only server). In a
-# container, install the CPU wheel first or dependency resolution drags the
-# CUDA build back in:
-#
-#   pip install torch --index-url https://download.pytorch.org/whl/cpu
-#   pip install -e "./rp-sdk[api,vectors,st]"
-#
-# A deployment that embeds remotely instead installs [api,vectors,tei] (a TEI
-# server such as Embed API), or [api,vectors,openai] (or [...,voyage]), and
-# never touches torch. A CPU-only deployment that wants
-# a local encoder without torch installs [api,vectors,fastembed] instead of
-# [...,st] with the same weights and no CUDA libraries. Index vectors are
-# tied to the backend that built them; switching encoders means reindexing.
+# local encoder is `researcher-profiles[api,vectors,fastembed]`; one that embeds
+# remotely (a TEI server such as Embed API) installs [api,vectors,tei] instead.
+# Neither touches torch. Index vectors are tied to the backend that built them;
+# switching encoders means reindexing.
 api = [
     "fastapi>=0.110",
     "uvicorn>=0.27",
@@ -69,23 +56,18 @@ vectors = [
     "sqlite-vec",
     "numpy>=1.24",
 ]
-# Local sentence-transformers encoder. See the torch note above.
-st = [
-    "researcher-profiles[vectors]",
-    "sentence-transformers",
-]
-# Local ONNX encoder: same models as [st], via onnxruntime instead of torch.
-# ~175 MB installed against ~6 GB, which is the difference between a local
-# encoder fitting in a container and not. Prefer this over [st] for any
-# CPU-only deployment.
+# Local ONNX encoder (the default, `fastembed:` specs), via onnxruntime: ~175 MB
+# installed, no torch.
 fastembed = [
     "researcher-profiles[vectors]",
     "fastembed>=0.7.4",
+    # The vendored embedclient imports httpx at module load, even in local mode.
+    "httpx>=0.27",
 ]
-# Remote encoder over the Hugging Face TEI API: one base URL per model, e.g.
-# https://embed.databio.org/tei/all-MiniLM-L6-v2. Embed API runs fastembed with
-# the same model files, so its vectors are stored as fastembed:<model>.
-# Never imports torch, onnxruntime or fastembed.
+# Remote encoder over the Hugging Face TEI API: EMBEDDING_URL is the service
+# root (e.g. https://embed.databio.org), or EMBEDDING_DENSE_URL the full base of
+# one model. Embed API runs fastembed with the same model files, so its vectors
+# are stored as fastembed:<model>. Never imports torch, onnxruntime or fastembed.
 tei = [
     "researcher-profiles[vectors]",
     "httpx>=0.27",
@@ -93,12 +75,6 @@ tei = [
 # HTTP client tier: RemoteResearcherProfile and remote rank_against.
 client = [
     "httpx>=0.27",
-]
-openai = [
-    "openai>=1",
-]
-voyage = [
-    "voyageai",
 ]
 llm = [
     "anthropic>=0.40",

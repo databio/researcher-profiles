@@ -11,6 +11,8 @@ and the parts follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### rp-sdk
 
+- Embeddings go through one vendored client (`researcher_profiles/_vendor/embedclient`). `TEIBackend` and `FastEmbedBackend` are thin adapters over it. The default spec is `fastembed:all-MiniLM-L6-v2`; an `st:` spec still reads as the same space but builds the fastembed backend.
+- Removed: `SentenceTransformerBackend`, `OpenAIBackend`, `VoyageBackend`, `TEIServerInfo`, the `[st]`, `[openai]` and `[voyage]` extras, `RESEARCHER_PROFILES_EMBEDDING_DEVICE`, and a `tei` spec's `batch_size`. The `RESEARCHER_PROFILES_EMBEDDING_DENSE_URL`, `_API_KEY` and `_TIMEOUT` variables are renamed `EMBEDDING_URL` (service root) or `EMBEDDING_DENSE_URL` (one model's full base), `EMBEDDING_API_KEY`, `EMBEDDING_TIMEOUT` and `EMBEDDING_QUERY_TIMEOUT`; the old names stop the process at start.
 - `GET /collection/topics.json` serves the static site's topics index over the caller's cards: each OpenAlex topic among a profile's research interests, with the profiles that claim it. A profile whose interests the caller may not read is in no topic. New `service.collection_topics` and `service.profile_topic_labels`.
 - A push plan names `retagged` manifest entries (ones the server lacks or records differently) and says `changes_nothing` when the server already holds every file and entry the push sends, so a caller can skip an upload after a dry run.
 - Importing `researcher_profiles.api` no longer builds the environment-driven app (or logs its OPEN MODE warning); `uvicorn researcher_profiles.api.app:app` builds it on first access.

@@ -26,13 +26,12 @@ pip install -e ./rp-sdk
 ```
 
 Optional extras attach to the second command, for example
-`pip install -e "./rp-sdk[vectors,st]"`.
+`pip install -e "./rp-sdk[vectors,fastembed]"`.
 
 | Extra | Adds |
 |---|---|
 | `vectors` | On-disk vector store and the cross-profile analytics math (`sqlite-vec`, `numpy`) |
-| `st` | Local sentence-transformers encoder (pulls torch) |
-| `fastembed` | Local ONNX encoder, same models as `st`, without torch |
+| `fastembed` | Local ONNX encoder (the default), no torch |
 | `tei` | Remote encoder over the TEI API (httpx); vectors stored as fastembed |
 | `openai` / `voyage` | Remote embedding backends |
 | `client` | `ApiArtifactStorage` and `StaticArtifactStorage` HTTP backends |
@@ -46,13 +45,13 @@ Optional extras attach to the second command, for example
 | `dev` | The supported test install |
 
 Serving the API also needs a vector tier, so the full server install is
-`pip install -e "./rp-sdk[api,vectors,st]"`.
+`pip install -e "./rp-sdk[api,vectors,fastembed]"`.
 
 Core depends only on `pydantic`, `pyyaml`, and
 [`scholarcore`](../../scholarcore/docs/index.md), the shared academic
 vocabulary the identity helpers and the training/career types come from. A
 plain `import researcher_profiles` never pulls in `sqlite-vec`, `httpx`,
-`anthropic`, or `sentence-transformers`. Python 3.12 or newer is required.
+or `anthropic`. Python 3.12 or newer is required.
 See the [Python API reference](reference/python-api.md) for the per-extra
 capability matrix.
 

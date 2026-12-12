@@ -47,7 +47,7 @@ pip install -e ./rp-sdk
 ```
 
 Optional extras attach to the second command, for example
-`pip install -e "./rp-sdk[vectors,st]"`.
+`pip install -e "./rp-sdk[vectors,fastembed]"`.
 
 See the [SDK documentation](docs/rp-sdk/index.md) for the API, the CLI, and the
 optional extras. `scholarcore` has its own docs in

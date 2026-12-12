@@ -9,11 +9,11 @@ rp <subcommand> [options]
 
 | Subcommand | Purpose | Extra required |
 |---|---|---|
-| [`index`](#index) | Build or update a profile's embedding index | `[vectors,st]` |
-| [`export-embeddings`](#export-embeddings) | Write the servable flat embedding form (`embeddings/`) from the sqlite index | `[vectors,st]` |
+| [`index`](#index) | Build or update a profile's embedding index | `[vectors,fastembed]` |
+| [`export-embeddings`](#export-embeddings) | Write the servable flat embedding form (`embeddings/`) from the sqlite index | `[vectors,fastembed]` |
 | [`export`](#export) | Render a profile as one text blob (plus metadata) for a knowledge base | core |
-| [`search`](#search) | Query a profile's embedding index | `[vectors,st]` |
-| [`rank-works`](#rank-works) | Rank new candidate works against a profile's embedding vector | `[vectors,st]` |
+| [`search`](#search) | Query a profile's embedding index | `[vectors,fastembed]` |
+| [`rank-works`](#rank-works) | Rank new candidate works against a profile's embedding vector | `[vectors,fastembed]` |
 | [`schema`](#schema) | Export JSON Schema files for the profile format | core |
 | [`graph`](#graph) | Build or inspect the derived profile graph (coauthor / COI / advising edges) | core |
 | [`db`](#db) | Push, pull and inspect profiles in a SQL profile store | `[sql]` |
@@ -78,15 +78,15 @@ rp index <profile> [--root DIR] [--force] [--backend SPEC]
 | `profile` | A profile directory, a rid, or a slug (see [Naming a profile](#naming-a-profile)). |
 | `--root DIR` | Profiles root to resolve a rid or slug against. Default: `$RESEARCHER_PROFILES_ROOT`, else `~/researcher-profiles`. |
 | `--force` | Drop and rebuild the index from scratch. |
-| `--backend SPEC` | Backend spec, e.g. `st:all-MiniLM-L6-v2`. Defaults to the profile's recorded backend or the package default. |
+| `--backend SPEC` | Backend spec, e.g. `fastembed:all-MiniLM-L6-v2`. Defaults to the profile's recorded backend or the package default. |
 
 Prints a one-line report:
 
 ```
-backend=st:all-MiniLM-L6-v2 added=4 updated=0 skipped=0 removed=0 duration=5.17s
+backend=fastembed:all-MiniLM-L6-v2 added=4 updated=0 skipped=0 removed=0 duration=5.17s
 ```
 
-Requires the `[vectors,st]` extras.
+Requires the `[vectors,fastembed]` extras.
 
 ---
 
@@ -107,7 +107,7 @@ rp export-embeddings <profile> [--root DIR]
 
 ```console
 $ rp export-embeddings $(rp where jane-doe)
-wrote embeddings/jane-doe.bin backend=st:all-MiniLM-L6-v2 count=42 dim=384 dropped=3
+wrote embeddings/jane-doe.bin backend=fastembed:all-MiniLM-L6-v2 count=42 dim=384 dropped=3
 ```
 
 When there is no sqlite index, or no public row survives the privacy tier
@@ -116,7 +116,7 @@ on disk is removed and `hasEmbeddingIndex` is left `false`. A name that resolves
 directory at all exits `2`; a directory that exists but holds no index takes
 the same no-op path as an empty one.
 
-Requires the `[vectors,st]` extras.
+Requires the `[vectors,fastembed]` extras.
 
 ---
 
@@ -144,7 +144,7 @@ Each hit prints its score, source, chunk index, section, and a text preview:
    ## Region set analysis Jane developed methods for enrichment analysis ...
 ```
 
-Requires the `[vectors,st]` extras.
+Requires the `[vectors,fastembed]` extras.
 
 ---
 
@@ -189,11 +189,11 @@ rp rank-works voss-elena --works candidates.json -k 10 --json
 **Exit codes.** `0` ok (including "no candidate works survived ranking") ·
 `1` the profile could not be loaded, the profile has no subfields/interests
 or OpenAlex work ids to seed a query with, the OpenAlex fetch failed, or the
-`[vectors,st]` extras are missing · `2` neither `--openalex` nor `--works` was
+`[vectors,fastembed]` extras are missing · `2` neither `--openalex` nor `--works` was
 given, `--works FILE` could not be read as JSON, or the index has not been
 built (run `rp index` first).
 
-Requires the `[vectors,st]` extras; `--openalex` additionally needs `[client]`.
+Requires the `[vectors,fastembed]` extras; `--openalex` additionally needs `[client]`.
 
 ---
 

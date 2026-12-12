@@ -18,11 +18,11 @@ scratch.
 
 ## Install the package
 
-The embedding index needs the `[vectors,st]` extras. Install from a checkout
+The embedding index needs the `[vectors,fastembed]` extras. Install from a checkout
 (see the [SDK overview](index.md#install) for the scholarcore-first step):
 
 ```bash
-pip install -e "./rp-sdk[vectors,st]"
+pip install -e "./rp-sdk[vectors,fastembed]"
 ```
 
 ## Step 1: Create the profile directory
@@ -235,7 +235,7 @@ print(report.added, report.backend_name)
 Expected output (the first run downloads the sentence-transformer model):
 
 ```
-4 st:all-MiniLM-L6-v2
+4 fastembed:all-MiniLM-L6-v2
 ```
 
 The count is the number of chunks indexed: the expertise sections, the SOUL
@@ -288,7 +288,7 @@ paper's topic?
     - `ResearcherProfile.from_files(path)` loads a profile and reads its files
       lazily on first access
     - `profile.jsonld` carries `conformsTo` (a resolvable IRI) as the format gate
-    - The `[vectors,st]` extras give `p.index.build()` and `p.index.search()`;
+    - The `[vectors,fastembed]` extras give `p.index.build()` and `p.index.search()`;
       the index is stored inside the profile at `.cache/embeddings.sqlite`
 
 ## Next steps

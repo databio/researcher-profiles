@@ -43,7 +43,7 @@ Both use the `index.json` and blob format below. They differ in these fields:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `backend_spec` | string | Model identifier (e.g. `st:all-MiniLM-L6-v2`) |
+| `backend_spec` | string | Model identifier (e.g. `fastembed:all-MiniLM-L6-v2`) |
 | `file` | string | Relative path to blob (e.g. `st-all-minilm-l6-v2.bin`) |
 | `dtype` | string | `float32` |
 | `byte_order` | string | `little` |

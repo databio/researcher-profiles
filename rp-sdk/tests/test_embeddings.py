@@ -210,12 +210,14 @@ class _RecordingModel:
 
 
 class TestFastEmbedBackend:
-    """Spec parsing must not need fastembed installed: ``_load()`` imports it lazily."""
+    """Spec parsing must not need fastembed installed: the client loads it lazily."""
 
     @pytest.mark.parametrize(
         ("spec", "name", "dim"),
         [
             ("fastembed:all-MiniLM-L6-v2", "fastembed:all-MiniLM-L6-v2", 384),
+            # ``st:`` is a label only: building one gives the fastembed backend.
+            ("st:all-MiniLM-L6-v2", "fastembed:all-MiniLM-L6-v2", 384),
             (
                 {"backend": "fastembed", "model": "all-MiniLM-L6-v2"},
                 "fastembed:all-MiniLM-L6-v2",
@@ -227,13 +229,15 @@ class TestFastEmbedBackend:
                 999,
             ),
             ({"backend": "fastembed"}, "fastembed:all-MiniLM-L6-v2", 384),
+            (None, "fastembed:all-MiniLM-L6-v2", 384),
         ],
-        ids=["string", "dict", "dict-dim-override", "dict-defaults-to-minilm"],
+        ids=["string", "st-label", "dict", "dict-dim-override", "dict-defaults-to-minilm", "none"],
     )
     def test_spec_resolves(self, spec, name, dim):
-        from researcher_profiles.embeddings.backends import get_backend
+        from researcher_profiles.embeddings.backends import FastEmbedBackend, get_backend
 
         backend = get_backend(spec)
+        assert isinstance(backend, FastEmbedBackend)
         assert (backend.name, backend.dim) == (name, dim)
         assert backend.model_name == "all-MiniLM-L6-v2"
 
@@ -241,13 +245,10 @@ class TestFastEmbedBackend:
         ("spec", "kwargs", "match"),
         [
             ("fastembed", {}, "kind:model"),
-            (
-                "openai:text-embedding-3-small",
-                {"batch_size": 16},
-                "only supported by the fastembed",
-            ),
+            ("openai:text-embedding-3-small", {}, "unknown backend kind"),
+            ("tei:all-MiniLM-L6-v2", {"batch_size": 16}, "only supported by the fastembed"),
         ],
-        ids=["bare-kind-no-colon", "batch-size-for-other-backend"],
+        ids=["bare-kind-no-colon", "retired-kind", "batch-size-for-tei"],
     )
     def test_spec_refused(self, spec, kwargs, match):
         from researcher_profiles.embeddings.backends import get_backend
@@ -276,94 +277,18 @@ class TestFastEmbedBackend:
     def test_batch_size_reaches_embed_only_when_set(
         self, monkeypatch, process_wide, spec, kwargs, expected
     ):
+        """The size is read at embed time, so a setter called after the backend was built counts."""
+        from researcher_profiles._vendor.embedclient import _local
         from researcher_profiles.embeddings import backends
 
         monkeypatch.setattr(backends, "_FASTEMBED_BATCH_SIZE", None)
+        backend = backends.get_backend(spec, **kwargs)
         if process_wide:
             backends.set_fastembed_batch_size(process_wide)
-        backend = backends.get_backend(spec, **kwargs)
-        backend._model = _RecordingModel()
+        model = _RecordingModel()
+        monkeypatch.setitem(_local._CACHE, ("dense", "all-MiniLM-L6-v2", None, ()), model)
         backend.embed(["a"])
-        assert backend._model.kwargs == [expected]
-
-    @pytest.mark.parametrize(
-        ("model", "expected"),
-        [
-            ("all-MiniLM-L6-v2", "sentence-transformers/all-MiniLM-L6-v2"),
-            ("some/custom-model", "some/custom-model"),
-        ],
-        ids=["short-name-mapped-to-hf-path", "unknown-name-passed-through"],
-    )
-    def test_fastembed_receives_the_full_model_path(self, monkeypatch, model, expected):
-        import sys
-        import types
-
-        from researcher_profiles.embeddings.backends import FastEmbedBackend, get_backend
-
-        seen = []
-
-        class TextEmbedding:
-            def __init__(self, model_name):
-                seen.append(model_name)
-
-            def embed(self, texts, **kw):
-                return [[0.0] * 384 for _ in texts]
-
-        monkeypatch.setitem(
-            sys.modules, "fastembed", types.SimpleNamespace(TextEmbedding=TextEmbedding)
-        )
-        monkeypatch.setattr(FastEmbedBackend, "_MODEL_CACHE", {})  # isolate the session cache
-        get_backend(f"fastembed:{model}").embed(["a"])
-        assert seen == [expected]
-
-    @pytest.mark.parametrize(
-        ("arena", "expected"),
-        [(None, {}), (False, {"enable_cpu_mem_arena": False})],
-        ids=["unset-keeps-onnxruntime-default", "off"],
-    )
-    def test_mem_arena_reaches_the_model_only_when_set(self, monkeypatch, arena, expected):
-        import sys
-        import types
-
-        from researcher_profiles.embeddings import backends
-
-        seen = []
-
-        class TextEmbedding:
-            def __init__(self, model_name, **kw):
-                seen.append(kw)
-
-            def embed(self, texts, **kw):
-                return [[0.0] * 384 for _ in texts]
-
-        monkeypatch.setitem(
-            sys.modules, "fastembed", types.SimpleNamespace(TextEmbedding=TextEmbedding)
-        )
-        monkeypatch.setattr(backends.FastEmbedBackend, "_MODEL_CACHE", {})
-        monkeypatch.setattr(backends, "_FASTEMBED_MEM_ARENA", None)
-        backends.set_fastembed_mem_arena(arena)
-        backends.get_backend("fastembed:all-MiniLM-L6-v2").embed(["a"])
-        assert seen == [expected]
-
-    def test_missing_fastembed_raises_with_extra_name(self, monkeypatch):
-        import builtins
-
-        from researcher_profiles.embeddings.backends import (
-            FastEmbedBackend,
-            MissingEmbeddingBackendError,
-        )
-
-        real_import = builtins.__import__
-
-        def fake_import(name, *args, **kwargs):
-            if name == "fastembed":
-                raise ImportError("no module named fastembed")
-            return real_import(name, *args, **kwargs)
-
-        monkeypatch.setattr("builtins.__import__", fake_import)
-        backend = FastEmbedBackend()
-        with pytest.raises(MissingEmbeddingBackendError, match=r"'fastembed' extra"):
-            backend.embed(["a"])
+        assert model.kwargs == [expected]
 
     @pytest.mark.integration
     def test_real_embed_roundtrip(self):
@@ -376,6 +301,17 @@ class TestFastEmbedBackend:
         assert all(len(v) == 384 for v in vectors)
         assert backend.dim == 384
 
+    @pytest.mark.integration
+    def test_vectors_are_what_fastembed_makes_directly(self):
+        """Going through EmbedClient changes nothing: the exact vectors of TextEmbedding."""
+        fastembed = pytest.importorskip("fastembed")
+        from researcher_profiles.embeddings.backends import FastEmbedBackend
+
+        texts = ["chromatin accessibility", "region set enrichment " * 40, "BRCA1"]
+        direct = fastembed.TextEmbedding("sentence-transformers/all-MiniLM-L6-v2")
+        expected = [[float(x) for x in v] for v in direct.embed(texts)]
+        assert FastEmbedBackend().embed(texts) == expected
+
 
 _TEI_MODEL = "all-MiniLM-L6-v2"
 _FASTEMBED_LABEL = "fastembed:all-MiniLM-L6-v2"
@@ -386,21 +322,23 @@ def _tei(**kw):
     """A ``TEIBackend`` for all-MiniLM-L6-v2 at the emulator's URL."""
     from researcher_profiles.embeddings import TEIBackend
 
-    return TEIBackend(_TEI_MODEL, **{"url": TEI_URL, **kw})
+    return TEIBackend(_TEI_MODEL, **{"url": TEI_URL, "api_key": "ems_test", **kw})
 
 
 class TestTEIBackend:
-    """``tei:``: a remote encoder over the TEI API. Every request goes to ``tei_server``."""
+    """``tei:`` is an adapter over EmbedClient: what it adds is spec parsing, the names, the
+    choice of query or batch call, and the error classes. HTTP behavior (retries, quota,
+    batching, remembered keys) is embedclient's own and is tested there."""
 
     @pytest.mark.parametrize(
-        ("spec", "batch_size", "timeout"),
+        ("spec", "timeout"),
         [
-            ("tei:all-MiniLM-L6-v2", 64, 60.0),
-            ({"backend": "tei", "model": _TEI_MODEL, "batch_size": 16, "timeout": 30}, 16, 30.0),
+            ("tei:all-MiniLM-L6-v2", 60.0),
+            ({"backend": "tei", "model": _TEI_MODEL, "timeout": 30}, 30.0),
         ],
         ids=["string", "dict"],
     )
-    def test_spec_resolves(self, tei_server, monkeypatch, spec, batch_size, timeout):
+    def test_spec_resolves(self, tei_server, monkeypatch, spec, timeout):
         from researcher_profiles.embeddings import get_backend, stored_name_of
 
         use_tei_env(monkeypatch)
@@ -410,43 +348,63 @@ class TestTEIBackend:
             _FASTEMBED_LABEL,
             384,
         )
-        assert (backend.url, backend.batch_size, backend.timeout) == (TEI_URL, batch_size, timeout)
+        assert (backend.url, backend.timeout) == (TEI_URL, timeout)
         # The label written next to its vectors is fastembed's; others keep their own.
         assert stored_name_of(backend) == _FASTEMBED_LABEL
         assert stored_name_of(FakeBackend()) == "fake:tiny"
 
+    def test_the_service_root_names_the_model_route(self, tei_server, monkeypatch):
+        from researcher_profiles.embeddings import get_backend
+
+        use_tei_env(monkeypatch, url=None)
+        monkeypatch.setenv("EMBEDDING_URL", "https://embed.test")
+        assert get_backend("tei:all-MiniLM-L6-v2").url == TEI_URL
+
     @pytest.mark.parametrize(
-        ("url", "env", "spec", "kwargs", "error", "match"),
+        ("env", "spec", "kwargs", "error", "match"),
         [
-            (None, {}, "tei:all-MiniLM-L6-v2", {}, "config", "EMBEDDING_DENSE_URL"),
-            ("embed.test/tei/x", {}, "tei:all-MiniLM-L6-v2", {}, "config", "http"),
+            ({}, "tei:all-MiniLM-L6-v2", {}, "config", "EMBEDDING_URL"),
             (
-                TEI_URL,
-                {"RESEARCHER_PROFILES_EMBEDDING_TIMEOUT": "abc"},
+                {"EMBEDDING_DENSE_URL": "embed.test/tei/x"},
+                "tei:all-MiniLM-L6-v2",
+                {},
+                "config",
+                "http",
+            ),
+            (
+                {"EMBEDDING_DENSE_URL": TEI_URL},
+                "tei:all-MiniLM-L6-v2",
+                {},
+                "config",
+                "EMBEDDING_API_KEY",
+            ),
+            (
+                {
+                    "EMBEDDING_DENSE_URL": TEI_URL,
+                    "EMBEDDING_API_KEY": "k",
+                    "EMBEDDING_TIMEOUT": "abc",
+                },
                 "tei:all-MiniLM-L6-v2",
                 {},
                 "config",
                 "EMBEDDING_TIMEOUT",
             ),
-            (TEI_URL, {}, {"backend": "tei", "url": TEI_URL}, {}, ValueError, "url or api_key"),
-            (TEI_URL, {}, {"backend": "tei", "api_key": "k"}, {}, ValueError, "url or api_key"),
-            (TEI_URL, {}, "tei:all-MiniLM-L6-v2", {"batch_size": 100}, ValueError, "1 to 64"),
+            ({}, {"backend": "tei", "url": TEI_URL}, {}, ValueError, "url or api_key"),
+            ({}, {"backend": "tei", "api_key": "k"}, {}, ValueError, "url or api_key"),
         ],
         ids=[
             "no-url",
             "url-without-scheme",
+            "no-key",
             "bad-env-timeout",
             "url-in-spec-dict",
             "key-in-spec-dict",
-            "batch-over-64",
         ],
     )
-    def test_spec_refused(self, tei_server, monkeypatch, url, env, spec, kwargs, error, match):
+    def test_spec_refused(self, tei_server, monkeypatch, env, spec, kwargs, error, match):
         """No request is sent, and a spec dict (it can come from a profile) never sets the URL or key."""
         from researcher_profiles.embeddings import EmbeddingBackendConfigError, get_backend
 
-        if url:
-            monkeypatch.setenv("RESEARCHER_PROFILES_EMBEDDING_DENSE_URL", url)
         for name, value in env.items():
             monkeypatch.setenv(name, value)
         expected = EmbeddingBackendConfigError if error == "config" else error
@@ -454,155 +412,95 @@ class TestTEIBackend:
             get_backend(spec, **kwargs)
         assert tei_server.requests == []
 
-    @pytest.mark.parametrize(
-        ("env_key", "arg_key", "sent"),
-        [
-            ("ems_env", None, "Bearer ems_env"),
-            ("ems_env", "ems_arg", "Bearer ems_arg"),
-            (None, None, None),
-        ],
-        ids=["env-key", "argument-wins", "no-key-no-header"],
-    )
-    def test_request_shape(self, tei_server, monkeypatch, env_key, arg_key, sent):
-        """``POST <base>/embed`` with ``{"inputs", "truncate": true}``; never ``normalize``."""
-        from researcher_profiles.embeddings import TEIBackend
-
-        use_tei_env(monkeypatch, key=env_key, url="https://elsewhere.test/tei/all-MiniLM-L6-v2")
-        backend = TEIBackend(_TEI_MODEL, url=TEI_URL, api_key=arg_key)
+    def test_request_shape(self, tei_server, monkeypatch):
+        """``POST <base>/embed``; the key from the argument wins over the environment."""
+        use_tei_env(monkeypatch, key="ems_env", url="https://elsewhere.test/tei/all-MiniLM-L6-v2")
+        backend = _tei(api_key="ems_arg")
         assert backend.embed(["a", "b"]) == FakeBackend(dim=384).embed(["a", "b"])
-        info, embed = tei_server.requests
+        info, embed = tei_server.requests[:2]
         assert (info.method, info.url) == ("GET", f"{TEI_URL}/info")
         assert (embed.method, embed.url) == ("POST", f"{TEI_URL}/embed")
-        assert embed.body == {"inputs": ["a", "b"], "truncate": True}
-        assert embed.headers.get("authorization") == sent
-
-    def test_batches_of_at_most_64_in_order(self, tei_server, monkeypatch):
-        from researcher_profiles.embeddings import backends
-
-        texts = [f"text {i}" for i in range(150)]
-        monkeypatch.setattr(backends, "_FASTEMBED_BATCH_SIZE", None)
-        backends.set_fastembed_batch_size(8)  # fastembed's knob never reaches tei
-        out = _tei().embed(texts)
-        assert out == FakeBackend(dim=384).embed(texts)
-        sent = [r.inputs for r in tei_server.requests if r.route == "embed"]
-        assert [len(b) for b in sent] == [64, 64, 22]
-        assert [t for b in sent for t in b] == texts
+        assert embed.headers.get("authorization") == "Bearer ems_arg"
 
     @pytest.mark.parametrize(
-        ("env_timeout", "texts", "read_timeout"),
+        ("env", "kwargs", "texts", "read_timeout"),
         [
-            (None, ["q"], 5.0),
-            (None, ["a", "b"], 60.0),
-            ("12", ["a", "b"], 12.0),
-            ("2", ["q"], 2.0),
+            ({}, {}, ["q"], 5.0),
+            ({}, {}, ["a", "b"], 60.0),
+            ({"EMBEDDING_TIMEOUT": "12"}, {}, ["a", "b"], 12.0),
+            ({"EMBEDDING_TIMEOUT": "2"}, {}, ["q"], 2.0),
+            ({"EMBEDDING_QUERY_TIMEOUT": "3"}, {}, ["q"], 3.0),
+            ({}, {"query_timeout": 2.5}, ["q"], 2.5),
         ],
-        ids=["query-5s", "batch-60s", "batch-from-env", "query-capped-by-env"],
+        ids=[
+            "query-5s",
+            "batch-60s",
+            "batch-from-env",
+            "query-capped-by-env",
+            "query-from-env",
+            "query-timeout-argument",
+        ],
     )
-    def test_timeouts(self, tei_server, monkeypatch, env_timeout, texts, read_timeout):
-        if env_timeout:
-            monkeypatch.setenv("RESEARCHER_PROFILES_EMBEDDING_TIMEOUT", env_timeout)
-        _tei().embed(texts)
-        (embed,) = [r for r in tei_server.requests if r.route == "embed"]
+    def test_one_text_is_a_query_and_gets_the_query_budget(
+        self, tei_server, monkeypatch, env, kwargs, texts, read_timeout
+    ):
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        _tei(**kwargs).embed(texts)
+        (embed,) = [r for r in tei_server.requests if r.route == "embed"][-1:]
         assert embed.timeout["read"] == read_timeout
 
-    def test_one_shared_client_per_process(self, tei_server, monkeypatch):
-        """Instances share one client and one ``/info`` check; a forked child builds its own."""
-        from researcher_profiles.embeddings import backends, get_backend
+    def test_the_search_encoder_keeps_its_2_5_second_query_budget(self, tei_server, monkeypatch):
+        """api/_semantic.py builds a tei: encoder with query_timeout=2.5 for every query."""
+        from researcher_profiles.api import _semantic
 
         use_tei_env(monkeypatch)
-        get_backend("tei:all-MiniLM-L6-v2").embed(["a"])
-        get_backend("tei:all-MiniLM-L6-v2").embed(["b"])
-        assert tei_server.routes() == ["info", "embed", "embed"]
-        parent = backends._tei_connection(TEI_URL, None)
-        assert backends._tei_connection(TEI_URL, None) is parent
-        monkeypatch.setattr(backends.os, "getpid", lambda: parent.pid + 1)
-        child = backends._tei_connection(TEI_URL, None)
-        assert child is not parent and child.http is not parent.http
 
-    @pytest.mark.parametrize(
-        ("answers", "sleeps"),
-        [
-            ([tei_answer(429, headers={"Retry-After": "1"})], [1.0]),
-            ([tei_answer(503, headers={"Retry-After": "1"})], [1.0]),
-            ([tei_answer(429)], [1.0]),
-        ],
-        ids=["busy-429", "unhealthy-503", "no-retry-after-waits-1s"],
-    )
-    def test_retries_after_the_wait_the_server_asks(self, tei_server, answers, sleeps):
-        tei_server.embed_queue = list(answers)
-        assert _tei().embed(["q"]) == FakeBackend(dim=384).embed(["q"])
-        assert tei_server.sleeps == sleeps
+        class Store:
+            backend_spec = "tei:all-MiniLM-L6-v2"
 
-    @pytest.mark.parametrize(
-        ("retry_after", "texts", "match", "max_slept"),
-        [
-            ("3600", ["q"], "quota", 0.0),
-            ("1", ["q"], "busy", 5.0),
-            ("1", ["a", "b"], "busy", 60.0),
-            ("6", ["q"], "busy", 0.0),
-        ],
-        ids=["daily-quota-fails-at-once", "query-gives-up", "batch-gives-up", "wait-over-budget"],
-    )
-    def test_gives_up_within_the_budget(self, tei_server, retry_after, texts, match, max_slept):
-        from researcher_profiles.embeddings import EmbeddingBackendUnavailableError
-
-        tei_server.embed_default = tei_answer(429, headers={"Retry-After": retry_after})
-        with pytest.raises(EmbeddingBackendUnavailableError, match=match):
-            _tei().embed(texts)
-        assert sum(tei_server.sleeps) <= max_slept
-        if max_slept == 0.0:
-            assert tei_server.sleeps == []
-
-    @pytest.mark.parametrize("status", [401, 403], ids=["bad-key", "key-may-not-use-model"])
-    def test_a_rejected_key_is_remembered(self, tei_server, status):
-        """After a 401/403 the process sends nothing more with that key."""
-        from researcher_profiles.embeddings import EmbeddingBackendConfigError
-
-        tei_server.embed_default = tei_answer(
-            status, json_body={"error": "This key cannot use model", "error_type": "Validation"}
-        )
-        backend = _tei(api_key="ems_bad")
-        with pytest.raises(
-            EmbeddingBackendConfigError, match="RESEARCHER_PROFILES_EMBEDDING_API_KEY"
-        ):
-            backend.embed(["q"])
-        sent = len(tei_server.requests)
-        with pytest.raises(EmbeddingBackendConfigError):
-            backend.embed(["q"])
-        with pytest.raises(EmbeddingBackendConfigError):
-            _tei(api_key="ems_bad").check()
-        assert len(tei_server.requests) == sent
+        vec, _name, note = _semantic.encode(Store(), "chromatin")
+        assert note is None and vec is not None
+        (embed,) = [r for r in tei_server.requests if r.route == "embed"]
+        assert embed.timeout["read"] == _semantic.TEI_QUERY_TIMEOUT_S == 2.5
 
     @pytest.mark.parametrize(
         ("answer", "error"),
         [
+            (tei_answer(401), "config"),
             (
                 tei_answer(404, json_body={"error": "no model", "error_type": "Validation"}),
                 "config",
             ),
-            (
-                tei_answer(422, json_body={"error": "batch too big", "error_type": "Validation"}),
-                "config",
-            ),
-            (
-                tei_answer(424, json_body={"error": "Inference failed", "error_type": "Backend"}),
-                "down",
-            ),
+            # A refused input maps to config: retrying the same text cannot help.
+            (tei_answer(422, json_body={"error": "too big", "error_type": "Validation"}), "config"),
             (tei_answer(500), "down"),
             ("ConnectError", "down"),
             ("ReadTimeout", "down"),
             (tei_answer(200, json_body={"vectors": []}), "down"),
-            (tei_answer(200, json_body=[[0.1] * 384, [0.2] * 384]), "down"),
+            # A used-up daily quota is "down until it resets", not a config error.
+            (
+                tei_answer(
+                    429,
+                    headers={
+                        "Retry-After": "3600",
+                        "X-Quota-Limit": "1000",
+                        "X-Quota-Remaining": "0",
+                        "X-Quota-Reset": "3600",
+                    },
+                ),
+                "down",
+            ),
         ],
         ids=[
-            "404-no-model",
-            "422-refused",
-            "424-backend",
+            "401",
+            "404",
+            "422-input",
             "500",
             "connect-error",
             "read-timeout",
             "not-a-list",
-            "wrong-row-count",
+            "quota",
         ],
     )
     def test_error_mapping(self, tei_server, answer, error):
@@ -624,6 +522,13 @@ class TestTEIBackend:
         assert isinstance(e.value, MissingEmbeddingBackendError)
         assert TEI_URL in str(e.value)
 
+    def test_a_server_with_another_model_is_a_mismatch(self, tei_server):
+        from researcher_profiles.embeddings import EmbeddingModelMismatchError
+
+        tei_server.info.update({"model_dtype": "int8"})
+        with pytest.raises(EmbeddingModelMismatchError):
+            _tei().embed(["q"])
+
     def test_check_reports_the_server(self, tei_server, caplog):
         import logging
 
@@ -632,13 +537,13 @@ class TestTEIBackend:
         backend = _tei()
         with caplog.at_level(logging.INFO, logger="researcher_profiles.embeddings.backends"):
             info = backend.check()
-        assert (info.model_id, info.dtype, info.max_input_length, info.dim) == (
-            "sentence-transformers/all-MiniLM-L6-v2",
+        assert (info.model, info.dtype, info.max_input_length, info.dim) == (
+            "all-MiniLM-L6-v2",
             "float32",
             256,
             384,
         )
-        assert "sentence-transformers/all-MiniLM-L6-v2" in caplog.text
+        assert "tei backend ready" in caplog.text
         assert tei_server.routes() == ["info", "embed"]  # the model check, then a probe
         assert check_backend(FakeBackend()) is True
 
@@ -646,27 +551,19 @@ class TestTEIBackend:
         ("info", "encoder"),
         [
             ({"served_model_name": "all-mpnet-base-v2", "model_id": "x/all-mpnet-base-v2"}, None),
-            ({"model_type": {"embedding": {"pooling": "splade"}}}, None),
-            ({"model_type": {"classifier": {}}}, None),
-            ({"model_dtype": "int8"}, None),
             ({"max_input_length": 512}, None),
             ({}, FakeBackend(dim=768)),
         ],
-        ids=["other-model", "splade", "not-embedding", "int8", "truncates-at-512", "768-d-probe"],
+        ids=["other-model", "truncates-at-512", "768-d-probe"],
     )
-    def test_check_refuses_another_model_and_remembers(self, tei_server, info, encoder):
+    def test_check_raises_on_a_mismatch(self, tei_server, info, encoder):
         from researcher_profiles.embeddings import EmbeddingModelMismatchError
 
         tei_server.info.update(info)
         if encoder is not None:
             tei_server.encoder = encoder
-        backend = _tei()
         with pytest.raises(EmbeddingModelMismatchError):
-            backend.check()
-        sent = len(tei_server.requests)
-        with pytest.raises(EmbeddingModelMismatchError):
-            backend.embed(["q"])
-        assert len(tei_server.requests) == sent
+            _tei().check()
 
     def test_check_raises_on_a_rejected_key(self, tei_server):
         from researcher_profiles.embeddings import EmbeddingBackendConfigError
@@ -679,6 +576,7 @@ class TestTEIBackend:
         "answer", [tei_answer(503), "ConnectError"], ids=["503", "connect-error"]
     )
     def test_check_is_none_while_the_server_is_down(self, tei_server, caplog, answer):
+        """prosopia starts degraded on this: check_backend is False, never an exception."""
         import logging
 
         import httpx
@@ -690,22 +588,6 @@ class TestTEIBackend:
             assert _tei().check() is None
             assert check_backend(_tei()) is False
         assert "unreachable at startup" in caplog.text
-
-    def test_check_lowers_the_batch_to_the_keys_limit(self, tei_server):
-        tei_server.info["max_client_batch_size"] = 32
-        backend = _tei()
-        backend.check()
-        assert backend.batch_size == 32
-        backend.embed([f"t{i}" for i in range(40)])
-        assert [len(r.inputs) for r in tei_server.requests if r.route == "embed"][1:] == [32, 8]
-
-    def test_a_process_that_never_checks_sends_info_once(self, tei_server):
-        """The model is checked before any vector is used, once per process and URL."""
-        backend = _tei()
-        for text in ("a", "b", "c"):
-            backend.embed([text])
-        _tei().embed(["d", "e"])
-        assert tei_server.routes() == ["info", "embed", "embed", "embed", "embed"]
 
     def test_the_key_never_leaks(self, tei_server, caplog):
         import logging

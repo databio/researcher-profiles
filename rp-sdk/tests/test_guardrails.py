@@ -300,8 +300,10 @@ _TEI_MODE_IS_REMOTE_ONLY = (
     "import httpx\n"
     "import numpy as np\n"
     "os.environ['RESEARCHER_PROFILES_EMBEDDING_BACKEND'] = 'tei:all-MiniLM-L6-v2'\n"
-    "os.environ['RESEARCHER_PROFILES_EMBEDDING_DENSE_URL'] = 'https://embed.test/tei/all-MiniLM-L6-v2'\n"
+    "os.environ['EMBEDDING_DENSE_URL'] = 'https://embed.test/tei/all-MiniLM-L6-v2'\n"
+    "os.environ['EMBEDDING_API_KEY'] = 'ems_test'\n"
     "from researcher_profiles.api import _semantic\n"
+    "from researcher_profiles._vendor.embedclient import _client\n"
     "from researcher_profiles.embeddings import backends\n"
     "from researcher_profiles.embeddings.flat import FlatEmbeddingIndex\n"
     "INFO = {'model_id': 'sentence-transformers/all-MiniLM-L6-v2', 'model_dtype': 'float32',\n"
@@ -315,7 +317,7 @@ _TEI_MODE_IS_REMOTE_ONLY = (
     "    if request.url.path.endswith('/info'):\n"
     "        return httpx.Response(200, json=INFO)\n"
     "    return httpx.Response(200, json=[vec(t) for t in json.loads(request.content)['inputs']])\n"
-    "backends._TEI_TRANSPORT = httpx.MockTransport(handle)\n"
+    "_client._TRANSPORT = httpx.MockTransport(handle)\n"
     "assert len(backends.get_backend('tei:all-MiniLM-L6-v2').embed(['q'])[0]) == 384\n"
     "vecs = np.asarray([vec('q'), vec('ab')], dtype='<f4')\n"
     "blob = vecs.tobytes()\n"
@@ -335,14 +337,6 @@ _TEI_MODE_IS_REMOTE_ONLY = (
     + "loaded = {'fastembed', 'onnxruntime', 'torch', 'sentence_transformers', 'transformers'}\n"
     "loaded &= {m.split('.')[0] for m in sys.modules}\n"
     "assert not loaded, f'tei mode imported {sorted(loaded)}'\n"
-)
-
-# httpx is the [tei] extra's only addition: naming a local backend must not import it.
-_LOCAL_SPEC_WITHOUT_HTTPX = (
-    "import sys\n"
-    "import researcher_profiles.embeddings.backends as backends\n"
-    "backends.get_backend('fastembed:all-MiniLM-L6-v2')\n"
-    "assert 'httpx' not in sys.modules, 'httpx was imported for a fastembed spec'\n"
 )
 
 _VECTOR_MODS = {"numpy", "sqlite_vec"}
@@ -378,7 +372,6 @@ FRESH_INTERPRETER_CASES = [
         + _TEI_MODE_IS_REMOTE_ONLY,
         id="tei-mode-loads-no-local-model",
     ),
-    pytest.param(_LOCAL_SPEC_WITHOUT_HTTPX, id="local-spec-without-httpx"),
 ]
 
 
