@@ -40,6 +40,10 @@ MIN_COSINE = 0.30
 RRF_K = 60
 #: How long one query embedding may take before the caller falls back.
 EMBED_TIMEOUT_S = 3.0
+#: The HTTP budget of one query on a ``tei:`` encoder, retries included. It is
+#: under :data:`EMBED_TIMEOUT_S`, so when the Embed API is slow a pool thread is
+#: free again soon after its caller has fallen back to keywords.
+TEI_QUERY_TIMEOUT_S = 2.5
 
 _PAPER_TYPES = frozenset({"paper_summary", "paper_abstract"})
 
@@ -224,7 +228,8 @@ def _query_backend(store) -> Any:
 
     The ``RESEARCHER_PROFILES_EMBEDDING_BACKEND`` override wins, then the
     store's ``backend_spec`` (the space its vectors live in). Loaded once per
-    process and kept. ``None`` when neither names one or it will not load.
+    process and kept. ``None`` when neither names one or it will not load. A
+    ``tei:`` encoder gets :data:`TEI_QUERY_TIMEOUT_S` per query.
     """
     spec = os.environ.get("RESEARCHER_PROFILES_EMBEDDING_BACKEND") or getattr(
         store, "backend_spec", None
@@ -235,8 +240,14 @@ def _query_backend(store) -> Any:
         if spec not in _backends:
             from ..embeddings.backends import get_backend
 
+            kind, _, model = spec.partition(":")
+            build = (
+                {"backend": "tei", "model": model, "query_timeout": TEI_QUERY_TIMEOUT_S}
+                if kind == "tei" and model
+                else spec
+            )
             try:
-                _backends[spec] = get_backend(spec)
+                _backends[spec] = get_backend(build)
             # Boundary: a missing extra or a model that will not load.
             except Exception:
                 logger.warning("query encoder %r unavailable", spec, exc_info=True)
@@ -260,9 +271,11 @@ def encode(store, text: str, *, timeout_s: Optional[float] = None):
     hit = _query_cache.get(key)
     if hit is not None:
         return hit, name, None
+    future = _pool.submit(backend.embed, [norm])
     try:
-        raw = _pool.submit(backend.embed, [norm]).result(timeout=timeout_s)[0]
+        raw = future.result(timeout=timeout_s)[0]
     except FutureTimeout:
+        future.cancel()  # still queued behind slow calls: never send it
         return None, name, NOTE_TIMEOUT
     # Boundary: whatever a third-party encoder raises.
     except Exception:
