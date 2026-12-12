@@ -145,7 +145,7 @@ class TestServerCore:
         c = make_api_client(store)
         assert c.get("/api/v1/profiles/ada").status_code == 200
         assert c.get(f"/api/v1/profiles/{_PROOF_ORCID}").status_code == 404
-        c.app.state.hooks.resolve_ref = lambda st, ref: (
+        c.app.state.hooks.resolve_ref = lambda st, ref, caller: (
             "ada-curated" if ref == _PROOF_ORCID else None
         )
         assert c.get(f"/api/v1/profiles/{_PROOF_ORCID}").json()["slug"] == "ada-curated"

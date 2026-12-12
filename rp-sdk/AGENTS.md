@@ -77,8 +77,8 @@ A store holds one record per person by default, so a rid is a `ref`:
 `store.get`, `exists` and `resolve_slug` take a slug or a rid (and, on SQL, a
 `profile_id` / `#<id>`). A host that keeps several records about one person
 (`SqlProfileStore(one_profile_per_rid=False)`) lists them with
-`store.profiles_about` and says which one a bare rid means through
-`hooks.resolve_ref`.
+`store.profiles_about` and says which one a bare rid means, to the caller
+asking, through `hooks.resolve_ref(store, ref, caller)`.
 
 The directory name is only a display handle. `voss-elena` and
 `0000-0002-1825-0097` are both valid directory names and both occur.

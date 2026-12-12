@@ -117,8 +117,8 @@ See the [CLI reference](cli.md) for the commands that read these.
   **rid** (the one record about that person), or (on SQL) a record key. On a
   store that keeps several records about one person
   (`SqlProfileStore(one_profile_per_rid=False)`), the host's
-  `hooks.resolve_ref` says which record a bare rid means; with no hook such a
-  rid is a 404.
+  `hooks.resolve_ref(store, ref, caller)` says which record a bare rid means
+  to that caller; with no hook such a rid is a 404.
 - `FilesystemProfileStore` lists every direct subdirectory of its root that
   contains a `profile.jsonld`; the directory name becomes the slug. It loads
   profiles lazily via `ResearcherProfile.from_files(<dir>)` and holds them in an

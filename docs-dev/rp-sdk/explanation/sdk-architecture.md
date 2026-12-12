@@ -58,7 +58,7 @@ person, like a directory corpus. A host that keeps several records about one
 person (`SqlProfileStore(one_profile_per_rid=False)`) keeps whatever it knows
 about them (who owns which, for instance) in its own tables, written by a
 pre-commit hook in the same transaction, and says which record a bare rid
-means through the API's `hooks.resolve_ref`.
+means, to the caller asking, through the API's `hooks.resolve_ref`.
 
 A `ref` is a slug, a rid, or (on SQL) a `profile_id` / `#<id>`. A rid names the
 one record about that person. `profiles_about(rid)` lists every record about a

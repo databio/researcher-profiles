@@ -139,7 +139,7 @@ class Service:
             row = store.row_for(ref)
         except (ProfileNotFoundError, KeyError):
             hook = self.hooks.resolve_ref
-            alt = hook(store, ref) if hook is not None else None
+            alt = hook(store, ref, caller) if hook is not None else None
             if alt is None:
                 return None
             try:
@@ -278,18 +278,18 @@ class Service:
         _store, prof, viewer = self.read(caller, ref)
         return prof, viewer
 
-    def lookup(self, store: ProfileStore, ref: str) -> Any:
+    def lookup(self, store: ProfileStore, ref: str, caller: Caller) -> Any:
         """The profile ``ref`` names in ``store``: the store's own lookup (a
         slug or a rid), then the host's ``hooks.resolve_ref`` for a ref the
         store does not resolve (a host that keeps several records about one
-        person maps a pasted rid to the record it means). Raises
-        ``ProfileNotFoundError``.
+        person maps a pasted rid to the record it means, which may depend on
+        who asks). Raises ``ProfileNotFoundError``.
         """
         try:
             return store.get(ref)
         except (ProfileNotFoundError, KeyError):
             hook = self.hooks.resolve_ref
-            alt = hook(store, ref) if hook is not None else None
+            alt = hook(store, ref, caller) if hook is not None else None
             if alt is None:
                 raise
             return store.get(alt)
@@ -298,7 +298,7 @@ class Service:
         """:meth:`load_visible`, plus the store view the profile came from."""
         store = self.store_for(caller)
         try:
-            prof = self.lookup(store, ref)
+            prof = self.lookup(store, ref, caller)
         except (ProfileNotFoundError, KeyError) as e:
             raise profile_missing(ref) from e
         viewer = self._admit_read(caller, prof)
@@ -983,7 +983,7 @@ def _load_for_edit(service: Service, caller: Caller, ref: str, *, read_ok: bool 
     if service.hooks.edit_gate is None and not (caller.is_operator or service.open_mode):
         raise Unauthenticated("invalid or missing bearer token")
     try:
-        prof = service.lookup(service.store, ref)
+        prof = service.lookup(service.store, ref, caller)
     except (ProfileNotFoundError, KeyError) as e:
         raise profile_missing(ref) from e
     require_edit(service, caller, prof, read_ok=read_ok, ref=ref)
