@@ -17,8 +17,8 @@ name: Tests
 # Each job installs only its own package, so running the other suite there
 # would fail on imports rather than on a real defect.
 #
-# Not run here: the `integration` and `llm` markers (deselected by rp-sdk's
-# addopts). Those hit real embeddings and the real Anthropic API. Use
+# Not run here: the `llm` marker and tests/integration (deselected by rp-sdk's
+# addopts). Those hit the real Anthropic API and real embeddings. Use
 # scripts/test-integration.sh by hand for those.
 
 on:
@@ -121,6 +121,13 @@ jobs:
         # from fastapi/testclient.py (a dependency-version artifact, not repo code);
         # warnings-as-errors would turn both matrix legs red on day one.
         run: ./scripts/test-all.sh rp-sdk -ra
+
+      - name: Import guardrails
+        # One new Python process per row, so they are marked integration to keep
+        # the suite above quick. They need no model, profile or key.
+        if: ${{ !cancelled() }}
+        working-directory: rp-sdk
+        run: pytest tests/test_guardrails.py -m integration -ra
 
   scholarcore:
     name: scholarcore suite (${{ matrix.python-version }})

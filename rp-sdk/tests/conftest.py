@@ -5,7 +5,10 @@ bind it to pytest's lifecycle; and no optional dependency is imported at module
 scope (``fastapi``, ``numpy``, ... go inside fixture bodies).
 """
 
-from contextlib import ExitStack
+import itertools
+import os
+import sqlite3
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 import pytest
@@ -28,8 +31,50 @@ from .factories import tier_from_header as _tier_from_header
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _no_fsync():
+    """No disk sync per commit or file save: a test's files only have to outlive the test."""
+    real = sqlite3.connect
+
+    def connect(*args, **kwargs):
+        conn = real(*args, **kwargs)
+        # A corrupt file opens fine and fails on its first read, as in production.
+        with suppress(sqlite3.DatabaseError):
+            conn.execute("PRAGMA synchronous=OFF")
+        return conn
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(sqlite3, "connect", connect)
+        mp.setattr(os, "fsync", lambda fd: None)
+        yield
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_translations():
+    """argparse looks for a translation of every help string, on disk each time,
+    when the computer's language is set: 2 s over the CLI tests."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("LANGUAGE", "C")
+        yield
+
+
+@pytest.fixture(scope="session")
+def _config_homes(tmp_path_factory):
+    """One new, empty config home per test. Not ``mktemp`` per test: that scans
+    every directory made before it, so it slows down as the suite grows."""
+    root = tmp_path_factory.mktemp("xdg")
+
+    def homes():
+        for n in itertools.count():
+            home = root / str(n)
+            home.mkdir()
+            yield home
+
+    return homes()
+
+
 @pytest.fixture(autouse=True)
-def _isolated_operator_config(monkeypatch, tmp_path_factory):
+def _isolated_operator_config(monkeypatch, _config_homes):
     """Hide an operator's own settings (root, database URL, retired ``RP_*`` names, login)."""
     from researcher_profiles.env import RETIRED_ENV_VARS
     from researcher_profiles.store.config import DATABASE_URL_ENV_VAR, PROFILES_ROOT_ENV_VAR
@@ -40,7 +85,7 @@ def _isolated_operator_config(monkeypatch, tmp_path_factory):
         monkeypatch.delenv(name, raising=False)
     # The same applies to a stored `rp login`: a developer's real credentials.json
     # would otherwise supply a URL and token to every remote command.
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("xdg")))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(next(_config_homes)))
     monkeypatch.delenv("RESEARCHER_PROFILES_TOKEN", raising=False)
 
 
@@ -269,8 +314,40 @@ def server_root_with_pdf(fixture_profiles_root) -> Path:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(scope="session")
+def _share_routes():
+    """``share(app, settings)``: give ``app`` the included routers of the first
+    app built with equal ``settings``.
+
+    FastAPI analyses every included route again for each app, on its first
+    request, and that took longer than the requests (about 8 s of the suite).
+    Only equal settings share, so anything ``create_app`` decides per app (a
+    gate in token mode, say) is still tested as built. Handlers read the store
+    and hooks from ``request.app.state``; an app's own routes (``/livez``,
+    ``/readyz``, ``/openapi.json``) close over it and are not shared.
+
+    Shared routes read the first app's ``dependency_overrides``, so every app
+    here holds that same dict: set keys in it, do not replace it. It is emptied
+    after each test.
+    """
+    from starlette.routing import Route
+
+    first: dict = {}
+
+    def share(app, settings):
+        donor = first.setdefault(settings, app)
+        own = [r for r in app.router.routes if isinstance(r, Route)]
+        included = [r for r in donor.router.routes if not isinstance(r, Route)]
+        assert included and len(own) + len(included) == len(app.router.routes)
+        app.router.routes[:] = [*own, *included]
+        app.dependency_overrides = donor.dependency_overrides
+        return app
+
+    return share
+
+
 @pytest.fixture
-def make_api_client():
+def make_api_client(_share_routes):
     """Factory: ``make_api_client(store_or_root, token=None, tier_from_header=False, **kw)``.
 
     A path is wrapped in a ``FilesystemProfileStore``; ``tier_from_header`` makes
@@ -289,7 +366,11 @@ def make_api_client():
             if isinstance(store_or_root, ProfileStore)
             else FilesystemProfileStore(store_or_root)
         )
-        client = stack.enter_context(TestClient(create_app(store, token=token, **kw)))
+        app = create_app(store, token=token, **kw)
+        if "pre_commit_hooks" not in kw:  # those belong to one test
+            _share_routes(app, (token, *sorted(kw.items())))
+            stack.callback(app.dependency_overrides.clear)
+        client = stack.enter_context(TestClient(app))
         if tier_from_header:
             client.app.state.hooks.caller_resolver = _tier_from_header
         return client

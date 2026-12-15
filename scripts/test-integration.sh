@@ -30,4 +30,4 @@ cleanup() {
 trap cleanup EXIT
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-exec pytest "$repo/rp-sdk/tests/integration" -m "$MARKER" -v "$@"
+exec pytest "$repo/rp-sdk/tests" -m "$MARKER" -v "$@"

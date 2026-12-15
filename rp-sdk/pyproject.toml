@@ -198,6 +198,8 @@ addopts = "-m 'not integration and not llm'"
 # .github/workflows/tests.yml invokes.
 testpaths = ["tests"]
 markers = [
-    "integration: real embeddings / real profiles / a real database; deselected by default, run with -m integration",
+    # Plain `pytest` stays under 30 s. The checks that start a new Python process
+    # each (test_guardrails.py) are marked integration too; CI runs those on every push.
+    "integration: real embeddings / real profiles / a real database / a new process; deselected by default, run with -m integration",
     "llm: hits real Anthropic API; requires RUN_LLM_TESTS=true and ANTHROPIC_API_KEY",
 ]

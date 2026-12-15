@@ -15,7 +15,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from researcher_profiles._vendor.snapgate_oauth_client import Credential, CredentialKey
+from researcher_profiles._vendor.snapgate_oauth_client import Credential, CredentialKey, loopback
 from researcher_profiles._vendor.snapgate_oauth_client import cli as oauth_cli
 from researcher_profiles._vendor.snapgate_oauth_client import source as oauth_source
 from researcher_profiles._vendor.snapgate_oauth_client.testing import FakeAuthorizationServer
@@ -57,6 +57,15 @@ def _save(server=SERVER, access="rpa_stored", obtained_at=None, **over):
 
 def _stored(server=SERVER):
     return creds.store().load(CredentialKey(server))
+
+
+@pytest.fixture(autouse=True)
+def _quick_loopback_close(monkeypatch):
+    """Closing the sign-in's loopback server waits for one poll: 0.5 s by default."""
+    real = loopback._Server.serve_forever
+    monkeypatch.setattr(
+        loopback._Server, "serve_forever", lambda self: real(self, poll_interval=0.01)
+    )
 
 
 @pytest.fixture
@@ -406,7 +415,7 @@ class TestWhoamiOverHttp:
                 self.wfile.write(data)
 
         srv = HTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
         yield f"http://127.0.0.1:{srv.server_port}"
         srv.shutdown()
 

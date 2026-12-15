@@ -4,12 +4,14 @@ module it describes. Siblings: ``test_packaging.py`` (built artifacts), ``test_s
 """
 
 import ast
+import functools
 import hashlib
 import json
 import subprocess
 import sys
 import tomllib
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
@@ -84,6 +86,12 @@ SCOPED_MODELS = {
     "MonetaryGrant": GrantRecord,
     "rp:researchInterests": ResearchInterest,
 }
+
+
+@functools.cache
+def _tree(path: Path) -> ast.Module:
+    """A source file, parsed once for every check that walks it."""
+    return ast.parse(path.read_text(encoding="utf-8"))
 
 
 @pytest.fixture(scope="module")
@@ -375,6 +383,7 @@ FRESH_INTERPRETER_CASES = [
 ]
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("code", FRESH_INTERPRETER_CASES)
 def test_fresh_interpreter(code):
     """One subprocess per row: sys.modules in this session is already polluted by the extras."""
@@ -408,7 +417,7 @@ class TestImportCost:
             rel = py.relative_to(src).as_posix()
             if rel == "store/db.py" or rel.startswith("store/sql/"):
                 continue
-            for node in ast.walk(ast.parse(py.read_text(encoding="utf-8"))):
+            for node in ast.walk(_tree(py)):
                 names: list[str] = []
                 if isinstance(node, ast.Import):
                     names = [a.name for a in node.names]
@@ -578,7 +587,7 @@ class TestStoragePurity:
     SRC = REPO_ROOT / "src" / "researcher_profiles"
 
     def _module_ast(self, relpath: str) -> ast.Module:
-        return ast.parse((self.SRC / relpath).read_text(encoding="utf-8"))
+        return _tree(self.SRC / relpath)
 
     @pytest.mark.parametrize("module", ["profile/edit.py", "profile/__init__.py"])
     def test_the_edit_surface_never_names_a_path(self, module):
@@ -648,7 +657,7 @@ class TestStoragePurity:
             rel = py.relative_to(self.SRC).as_posix()
             if rel == "storage.py" or rel.startswith(("client/", "store/")):
                 continue
-            tree = ast.parse(py.read_text(encoding="utf-8"))
+            tree = _tree(py)
             for node in ast.walk(tree):
                 if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
                     continue
@@ -696,7 +705,7 @@ class TestStoragePurity:
             rel = py.relative_to(self.SRC).as_posix()
             if rel in self.ROOT_READERS or rel.startswith("store/"):
                 continue
-            tree = ast.parse(py.read_text(encoding="utf-8"))
+            tree = _tree(py)
             for node in ast.walk(tree):
                 if not (isinstance(node, ast.Attribute) and node.attr == "root"):
                     continue

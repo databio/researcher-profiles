@@ -772,14 +772,17 @@ class TestStoreHelpers:
         document = json.loads((jane_doe.directory / "profile.jsonld").read_text())
         assert content_hash_for(document, jane_doe.soul) == jane_doe.content_hash()
 
-    def test_database_password_is_never_shown(self, tmp_path, monkeypatch, capsys):
+    def test_database_password_is_never_shown(self, monkeypatch, capsys):
         """Not-found errors, ``location`` and ``rp db`` output never carry the password."""
         import sqlmodel
+        from sqlalchemy.pool import StaticPool
 
         from researcher_profiles.cli import main
         from researcher_profiles.store.db import create_all
 
-        engine = sqlmodel.create_engine(f"sqlite:///{tmp_path / 'rp.db'}")
+        engine = sqlmodel.create_engine(
+            "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}
+        )
         create_all(engine)
         monkeypatch.setattr(sqlmodel, "create_engine", lambda *a, **k: engine)
         url = "postgresql+psycopg://me:s3cret-pw@db.example/rp"
