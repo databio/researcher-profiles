@@ -1,5 +1,7 @@
 # researcher-profiles: component map
 
+> **Scope: general-purpose only.** researcher-profiles defines what a researcher profile is, and how to read, check and publish one. Do not add anything that only a hosting service needs: accounts, keys, permissions, edit history, suggestions, review, or a workflow for changing a profile. Those belong in the host. What is already here was decided public and stays. Before adding anything to the spec or rp-sdk, ask: would someone with a folder of profiles and no server need this? If not, it goes in the host. A host feature enters the spec only when a second, independent host or client needs it.
+
 This repo is a small monorepo of named components. Work inside the component you
 are changing; each has its own README, and rp-sdk has its own AGENTS.md with the
 SDK-specific conventions (tests, fixtures, exit codes).
@@ -77,8 +79,9 @@ rp-sdk serves profiles on its own with a single operator bearer token. A
 management host that adds people, sessions, and per-app keys fills the seams
 below; bare rp-sdk leaves them at their defaults and falls back to the
 operator token. rp-sdk stays agnostic about how a host layers its own edits,
-grants, and consumers on top: never move those semantics into rp-sdk. The same
-list is in the `researcher_profiles.api` package docstring.
+grants, and consumers on top: those semantics stay in the host (see the scope
+rule at the top of this file). The same list is in the `researcher_profiles.api`
+package docstring.
 
 Logic and every permission check live in service functions
 (`api/service.py`: the profile, paper, text and passage reads, and the edits),

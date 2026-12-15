@@ -13,7 +13,13 @@ from researcher_profiles import ResearcherProfile
 from researcher_profiles.env import RetiredEnvVarError
 from researcher_profiles.errors import ProfileError, ProfileWriteError, WriteHookError
 from researcher_profiles.profile.storage import ArtifactStorage, DirectoryArtifactStorage
-from researcher_profiles.schema import ArtifactRef, PaperRecord, ProfileDocument, TrialRecord
+from researcher_profiles.schema import (
+    ArtifactRef,
+    GrantRecord,
+    PaperRecord,
+    ProfileDocument,
+    TrialRecord,
+)
 from researcher_profiles.store import (
     DuplicateIdentityError,
     FilesystemProfileStore,
@@ -218,12 +224,16 @@ class TestStoreProtocol:
             expertise="# Expertise\n",
             soul="# SOUL\n",
             artifacts={"personality/clinical_expertise.md": "# Clinical\n"},
+            papers=[PaperRecord(paper_id="p1", title="A Study", year=2020)],
+            grants=[GrantRecord(id="g1", name="A Grant")],
         )
         assert prof.rid == "local:bundled-e5f6a7"
         assert [c.kind for c in seen] == ["create"]
         installed = both_stores.get("bundled")
         assert installed.expertise == "# Expertise\n"
         assert installed.clinical_expertise == "# Clinical\n"
+        assert [p.paper_id for p in installed.papers] == ["p1"]
+        assert [g.title for g in installed.grants] == ["A Grant"]
 
     def test_create_bundle_refuses_an_undeclared_artifact(self, both_stores):
         """An artifact nothing declares is one no consumer can find."""
@@ -711,6 +721,28 @@ class TestArtifactStorageContract:
         p.delete_summary("rt:1")
         p.delete_summary("rt:1")
         assert "rt:1" not in p.storage.load_summaries()
+
+    def test_delete_artifact_removes_one_file(self, stored_profile):
+        storage = stored_profile.storage
+        with stored_profile.write_unit("test"):
+            storage.write_artifact("notes/extra.md", "Extra.\n", role="customNote", name="Extra")
+        assert storage.artifact_text("notes/extra.md") == "Extra.\n"
+        for _ in range(2):
+            with stored_profile.write_unit("test"):
+                storage.delete_artifact("notes/extra.md")
+        assert storage.artifact_text("notes/extra.md") is None
+
+
+class TestSqlArtifactHash:
+    def test_overwriting_an_artifact_updates_its_hash(self, sql_storage):
+        """A manifest naming a stale hash makes a changed file look unchanged."""
+        profile = ResearcherProfile(sql_storage)
+        for text in ("One.\n", "Two.\n"):
+            with profile.write_unit("test"):
+                sql_storage.write_artifact("notes/extra.md", text, role="customNote", name="Extra")
+        parts, subjects = sql_storage.build_manifest()
+        (ref,) = [r for r in parts + subjects if r.content_url == "notes/extra.md"]
+        assert ref.sha256 == hashlib.sha256(b"Two.\n").hexdigest()
 
 
 class TestVerbatimArtifactBodies:

@@ -17,7 +17,7 @@ from ...build_state import BuildState
 from ...errors import ProfileError, ProfileWriteError
 from ...profile import ResearcherProfile
 from ...profile.storage import ArtifactStorage
-from ...schema import ArtifactRef, ProfileDocument
+from ...schema import ArtifactRef, GrantRecord, PaperRecord, ProfileDocument
 from ...schema.jsonld import canonical_dumps
 from ...utils.paths import cache_dir
 from .._analytics import _AnalyticsAccessors
@@ -1005,11 +1005,17 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         expertise: str | None = None,
         soul: str | None = None,
         artifacts: dict[str, str] | None = None,
+        papers: list[PaperRecord] | None = None,
+        grants: list[GrantRecord] | None = None,
     ) -> ResearcherProfile:
-        """Create a document and its authored artifacts in one transaction."""
+        """Create a document, its authored artifacts and its records in one transaction."""
         prof = self._new_profile(document, slug=slug)
         with prof.write_unit("create"):
             prof.save_profile(document)
+            if papers is not None:
+                prof.save_papers(papers)
+            if grants is not None:
+                prof.save_grants(grants)
             if expertise is not None:
                 prof.save_expertise(expertise)
             if soul is not None:

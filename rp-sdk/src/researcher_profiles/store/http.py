@@ -37,7 +37,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     import numpy as np
 
     from ..embeddings.protocol import VectorIndex
-    from ..schema import ProfileDocument
+    from ..schema import GrantRecord, PaperRecord, ProfileDocument
 
 logger = logging.getLogger(__name__)
 
@@ -435,6 +435,8 @@ class HttpProfileStore(_HookedStore, _AnalyticsAccessors):
         expertise: "str | None" = None,  # noqa: ARG002
         soul: "str | None" = None,  # noqa: ARG002
         artifacts: "dict[str, str] | None" = None,  # noqa: ARG002
+        papers: "list[PaperRecord] | None" = None,  # noqa: ARG002
+        grants: "list[GrantRecord] | None" = None,  # noqa: ARG002
     ) -> NoReturn:
         self._read_only("create_bundle")
 

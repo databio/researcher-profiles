@@ -230,6 +230,17 @@ available in core.
 
 ---
 
+## Work ids
+
+`researcher_profiles.work_keys` reads the DOI, OpenAlex id and PMID of a paper
+record in one spelling, so two records can be compared. Available in core.
+
+::: researcher_profiles.work_keys.work_ids
+    options:
+      heading_level: 3
+
+---
+
 ## Embeddings store
 
 `researcher_profiles.embeddings` is a per-profile vector store. It requires

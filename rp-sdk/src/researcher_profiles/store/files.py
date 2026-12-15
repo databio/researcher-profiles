@@ -20,7 +20,7 @@ from pydantic import ValidationError
 
 from ..errors import ProfileError, ProfileWriteError
 from ..profile import ResearcherProfile
-from ..schema import ProfileDocument
+from ..schema import GrantRecord, PaperRecord, ProfileDocument
 from ..utils.paths import STORE_CACHE_DIRNAME, cache_dir
 from ._analytics import _AnalyticsAccessors
 from .hooks import _HookedStore
@@ -370,8 +370,10 @@ class FilesystemProfileStore(_HookedStore, _AnalyticsAccessors):
         expertise: str | None = None,
         soul: str | None = None,
         artifacts: dict[str, str] | None = None,
+        papers: list[PaperRecord] | None = None,
+        grants: list[GrantRecord] | None = None,
     ) -> ResearcherProfile:
-        """Create ``<root>/<slug>/`` with its document and every artifact.
+        """Create ``<root>/<slug>/`` with its document, every artifact and its records.
 
         Not atomic here; a failure part-way removes the whole directory.
         """
@@ -396,6 +398,10 @@ class FilesystemProfileStore(_HookedStore, _AnalyticsAccessors):
             self._thread_hooks(prof)
             with prof.write_unit("create"):
                 prof.save_profile(document)
+                if papers is not None:
+                    prof.save_papers(papers)
+                if grants is not None:
+                    prof.save_grants(grants)
                 if expertise is not None:
                     prof.save_expertise(expertise)
                 if soul is not None:

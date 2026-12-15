@@ -2,6 +2,7 @@
 :class:`~researcher_profiles.profile.storage.ArtifactStorage`.
 """
 
+import hashlib
 import json
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -346,7 +347,9 @@ class SqlArtifactStorage(ArtifactStorage):
         """Upsert one artifact row, creating its manifest entry when new.
 
         The descriptive arguments become the manifest row, since rows cannot be
-        rediscovered by walking. ``paper_id`` is for summary rows.
+        rediscovered by walking. ``paper_id`` is for summary rows. The row's
+        ``sha256`` and size follow the text on every write, so a manifest built
+        from rows names the bytes the store holds.
         """
         s = self._require_session(content_url)
         row = self._artifact_row(s, content_url)
@@ -367,6 +370,9 @@ class SqlArtifactStorage(ArtifactStorage):
             )
         else:
             row.text = text
+        body = None if text is None else text.encode("utf-8")
+        row.sha256 = None if body is None else hashlib.sha256(body).hexdigest()
+        row.size_bytes = None if body is None else len(body)
         s.add(row)
         s.flush()
 
@@ -374,7 +380,8 @@ class SqlArtifactStorage(ArtifactStorage):
         rows = [r for r in artifact_rows(s, self._profile_id) if r.manifest_slot == manifest_slot]
         return (max((r.ordinal for r in rows), default=-1)) + 1
 
-    def _delete_artifact(self, content_url: str) -> None:
+    def delete_artifact(self, content_url: str) -> None:
+        """Delete one artifact row (and so its manifest entry); absent is fine."""
         s = self._require_session(content_url)
         row = self._artifact_row(s, content_url)
         if row is not None:
@@ -503,7 +510,7 @@ class SqlArtifactStorage(ArtifactStorage):
         ``None`` means absent to :meth:`load_citations`, so it is not stored.
         """
         if data is None:
-            self._delete_artifact(CITATIONS_URL)
+            self.delete_artifact(CITATIONS_URL)
             return
         self.write_artifact(
             CITATIONS_URL,
@@ -541,7 +548,7 @@ class SqlArtifactStorage(ArtifactStorage):
         )
 
     def delete_summary(self, paper_id: str) -> None:
-        self._delete_artifact(self._summary_url(paper_id))
+        self.delete_artifact(self._summary_url(paper_id))
 
     # --- build state ---------------------------------------------------------
 

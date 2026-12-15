@@ -70,7 +70,6 @@ from ..schema import (
     ProfileDocument,
     SeedPaperRecord,
     TrialRecord,
-    normalize_doi,
     orcid_of,
 )
 from ..schema.jsonld import canonical_dumps
@@ -825,18 +824,20 @@ class ResearcherProfile:
         or ``over_cap`` (the list already holds :data:`SEED_PAPERS_MAX`).
         Nothing is written when nothing is added.
         """
+        from ..work_keys import work_ids
+
         seeds = list(self.seed_papers)
         seed_keys: set[str] = set()
         for s in seeds:
-            seed_keys |= _work_keys(s.openalex_id, s.doi)
+            seed_keys |= set(work_ids(s))
         authored_keys: set[str] = set()
         for p in self.papers:
-            authored_keys |= _work_keys(p.openalex_id, p.doi)
+            authored_keys |= set(work_ids(p))
 
         added: list[SeedPaperRecord] = []
         skipped: list[tuple[SeedPaperRecord, str]] = []
         for rec in records:
-            keys = _work_keys(rec.openalex_id, rec.doi)
+            keys = set(work_ids(rec))
             if keys & authored_keys:
                 skipped.append((rec, "already_authored"))
             elif keys & seed_keys:
@@ -983,16 +984,3 @@ class ResearcherProfile:
 
     def __hash__(self) -> int:
         return hash(self._identity())
-
-
-def _work_keys(openalex_id: str | None, doi: str | None) -> set[str]:
-    """Comparable identity keys for one work: bare OpenAlex id and lowercased DOI."""
-    keys: set[str] = set()
-    if openalex_id:
-        bare = str(openalex_id).strip().rstrip("/").rsplit("/", 1)[-1]
-        if bare:
-            keys.add("oa:" + bare.upper())
-    d = normalize_doi(doi) if doi else None
-    if d:
-        keys.add("doi:" + d.lower())
-    return keys

@@ -251,6 +251,14 @@ class ArtifactStorage(abc.ABC):
         directory ignores them; one that stores manifest rows needs them.
         """
 
+    @abc.abstractmethod
+    def delete_artifact(self, content_url: str) -> None:
+        """Delete one artifact and its manifest entry; an absent one is not an error.
+
+        For artifacts with no named delete (summaries have ``delete_summary``,
+        citations ``save_citations(None)``).
+        """
+
     def load_trials(self) -> list[TrialRecord]:
         """Read ``sources/trials.jsonld``; empty when absent."""
         raw = self.artifact_text(TRIALS_URL)
@@ -447,6 +455,9 @@ class ReadOnlyArtifactStorage(ArtifactStorage):
         encoding_format: str = "text/plain",  # noqa: ARG002
         manifest_slot: str = "hasPart",  # noqa: ARG002
     ) -> None:
+        self._writes_unsupported(content_url)
+
+    def delete_artifact(self, content_url: str) -> None:
         self._writes_unsupported(content_url)
 
     def save_citations(self, data: Any) -> None:  # noqa: ARG002
@@ -668,18 +679,30 @@ class DirectoryArtifactStorage(ArtifactStorage):
         The manifest comes from a directory walk, so the descriptive
         arguments are unused here.
         """
+        path = self._artifact_path(content_url)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        except OSError as e:
+            raise ProfileWriteError(path, f"could not write {content_url}: {e}", e) from e
+
+    def _artifact_path(self, content_url: str) -> Path:
+        """The file a ``contentUrl`` names, refusing one that leaves the profile."""
         parts = content_url.split("/")
         if content_url.startswith("/") or any(p in ("", ".", "..") for p in parts):
             raise ProfileWriteError(
                 self.locate(),
                 f"contentUrl {content_url!r} is not a relative path inside the profile",
             )
-        path = self._p(*parts)
+        return self._p(*parts)
+
+    def delete_artifact(self, content_url: str) -> None:
+        """Remove one artifact file; the manifest is a directory walk, so that is all."""
+        path = self._artifact_path(content_url)
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
+            path.unlink(missing_ok=True)
         except OSError as e:
-            raise ProfileWriteError(path, f"could not write {content_url}: {e}", e) from e
+            raise ProfileWriteError(path, f"could not delete {content_url}: {e}", e) from e
 
     # Citations and summaries
 

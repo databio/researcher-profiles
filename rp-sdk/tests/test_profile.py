@@ -668,6 +668,9 @@ class DictStorage(ArtifactStorage):
     ):
         self.store.setdefault("artifacts", {})[content_url] = text
 
+    def delete_artifact(self, content_url):
+        (self.store.get("artifacts") or {}).pop(content_url, None)
+
     def artifact_text(self, content_url):
         return (self.store.get("artifacts") or {}).get(content_url)
 

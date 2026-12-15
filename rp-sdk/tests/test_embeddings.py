@@ -576,7 +576,7 @@ class TestTEIBackend:
         "answer", [tei_answer(503), "ConnectError"], ids=["503", "connect-error"]
     )
     def test_check_is_none_while_the_server_is_down(self, tei_server, caplog, answer):
-        """prosopia starts degraded on this: check_backend is False, never an exception."""
+        """A host starts degraded on this: check_backend is False, never an exception."""
         import logging
 
         import httpx

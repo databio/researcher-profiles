@@ -17,7 +17,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from ..analytics.indexes import IndexFleetManager
     from ..analytics.match import MatchManager
     from ..embeddings.protocol import VectorIndex
-    from ..schema import ProfileDocument
+    from ..schema import GrantRecord, PaperRecord, ProfileDocument
 
 
 class ProfileNotFoundError(ProfileError, KeyError):
@@ -442,15 +442,19 @@ class ProfileStore(Protocol):
         expertise: Optional[str] = None,
         soul: Optional[str] = None,
         artifacts: Optional[dict[str, str]] = None,
+        papers: Optional[list["PaperRecord"]] = None,
+        grants: Optional[list["GrantRecord"]] = None,
     ) -> ResearcherProfile:
         """Create a profile and all of its authored artifacts in one write unit.
 
-        The document, persona documents, every artifact, the hook-written host
-        rows and the derived digest land together, so no half-built profile is
-        ever readable.
+        The document, persona documents, every artifact, the publication list
+        and grants, the hook-written host rows and the derived digest land
+        together, so no half-built profile is ever readable.
 
         ``artifacts`` maps a manifest ``contentUrl`` to its text body; each key
-        must appear in the document's ``hasPart`` or ``subjectOf``.
+        must appear in the document's ``hasPart`` or ``subjectOf``. ``papers``
+        and ``grants`` are saved as :meth:`ResearcherProfile.save_papers` and
+        :meth:`ResearcherProfile.save_grants` would.
 
         Whether the unit is genuinely atomic is the backend's to say
         (``WriteContext.atomic``): SQL commits or rolls back, the filesystem
