@@ -520,6 +520,11 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         artifact keeps its manifest row and loses only its bytes. Vectors are
         shredded on every put regardless.
 
+        The store's pre-commit hooks run in the same transaction, after the
+        rows are written, as one write unit of kind ``import`` (so an upload
+        is a write like any other); a hook that raises rolls the upload back.
+        Post-commit hooks fire once it has landed.
+
         Raises :class:`RetiredRidError` when a create would reuse a rid a
         merge retired, or a former slug's record is about another rid;
         ``ProfileWriteError`` when a live slug's rid differs, or when a store
@@ -532,7 +537,17 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
             profile_id = self._write_profile_rows(
                 s, profile, slug=handle, include_binary=include_binary
             )
-            s.commit()
+            storage = SqlArtifactStorage(self, profile_id, slug=handle, rid=profile.metadata.rid)
+            # Bound before the unit opens: the unit runs on this session, so
+            # the hooks see the rows just written and commit with them.
+            storage.session = s
+            # Hooks threaded, not admitted: this profile object lives only for
+            # the upload, and a live one would shadow later handed-out copies.
+            prof = ResearcherProfile(storage)
+            self._thread_hooks(prof)
+            with prof.write_unit("import") as ctx:
+                storage.refresh_derived(ctx)
+                prof._run_pre_commit_hooks(ctx)
         self._bump_generation()
         return profile_id
 

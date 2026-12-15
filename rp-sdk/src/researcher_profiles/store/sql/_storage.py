@@ -595,9 +595,14 @@ class SqlArtifactStorage(ArtifactStorage):
         (:attr:`pending_row`) here, on the unit's session, so the context
         already carries its ``profile_id``; a database refusal (a second self
         profile for the rid or the owner) is a ``ProfileWriteError``.
+
+        A session the store bound before opening the unit (``put`` writes its
+        rows first, then runs the hooks in the same transaction) becomes the
+        unit's; otherwise the unit opens its own.
         """
         self._primed_document = None
-        self.session = Session(self._store.engine)
+        if self.session is None:
+            self.session = Session(self._store.engine)
         if self.pending_row is not None:
             row, self.pending_row = self.pending_row, None
             try:

@@ -299,6 +299,26 @@ class TestStoreDifferences:
         assert sql_store.get("jane-doe").soul == original_sql_soul
         assert fs_store.content_hash("jane-doe") != before[fs_store.location]
 
+    def test_a_sql_put_runs_the_hooks_as_an_import(self, empty_sql_store, jane_doe):
+        """An upload is a write: a host recording every write must see it, in its transaction."""
+        from researcher_profiles.store.db import ProfileRow
+
+        seen = []
+
+        def hook(ctx):
+            row = ctx.session.get(ProfileRow, ctx.profile_id)
+            seen.append((ctx.kind, ctx.slug, row.document.get("name")))
+
+        empty_sql_store.add_pre_commit_hook(hook)
+        empty_sql_store.put(jane_doe)
+        assert seen == [("import", jane_doe.slug, jane_doe.metadata.name)]
+
+    def test_a_raising_hook_rolls_a_sql_put_back(self, empty_sql_store, jane_doe):
+        empty_sql_store.add_pre_commit_hook(_explode)
+        with pytest.raises(WriteHookError):
+            empty_sql_store.put(jane_doe)
+        assert empty_sql_store.list_slugs() == []
+
     def test_a_sql_commit_reports_the_staged_index(self, sql_store, tmp_path):
         """The staged index is stored (and restored on export), so ``indexed=True`` is honest."""
         staging = build_profile_dir(

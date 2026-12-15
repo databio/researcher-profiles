@@ -551,8 +551,12 @@ class ProfileStore(Protocol):
         """Register a callable to run inside every write, before commit.
 
         Registered on the store, not an HTTP app, so writes that bypass the
-        routes still fire it. Applies to profiles already handed out too, so
-        order relative to a first :meth:`get` does not matter.
+        routes still fire it. On a SQL store an upload is a write too
+        (``put``, ``commit_directory``, ``import_directory``): the hooks run
+        after its rows are written, with kind ``import``. A filesystem store
+        swaps an uploaded directory in without running hooks. Applies to
+        profiles already handed out too, so order relative to a first
+        :meth:`get` does not matter.
         """
         ...
 
