@@ -73,9 +73,8 @@ def fs_store(fixture_profiles_root) -> FilesystemProfileStore:
 
 
 @pytest.fixture
-def sql_store(empty_sql_store, jane_doe) -> SqlProfileStore:
-    empty_sql_store.put(jane_doe)
-    return empty_sql_store
+def sql_store(jane_doe_sql_store) -> SqlProfileStore:
+    return jane_doe_sql_store[0]
 
 
 @pytest.fixture

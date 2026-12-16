@@ -17,6 +17,7 @@ from .factories import (
     FIXTURE_DIR,
     ConceptBackend,
     FakeBackend,
+    SqliteEnginePool,
     TeiEmulator,
     add_fulltext_pdf,
     copy_fixture,
@@ -58,23 +59,73 @@ def _no_translations():
         yield
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _entry_points_once():
+    """``rp`` looks for CLI plugins in every installed package's metadata on
+    each run: 0.7 s over the CLI tests. Nothing is installed mid-session, so
+    each lookup is made once. A test can still monkeypatch ``entry_points``."""
+    import importlib.metadata
+
+    real = importlib.metadata.entry_points
+    found: dict = {}
+
+    def entry_points(**params):
+        key = tuple(sorted(params.items()))
+        if key not in found:
+            found[key] = real(**params)
+        return found[key]
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(importlib.metadata, "entry_points", entry_points)
+        yield
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _parser_once():
+    """``main()`` builds the whole ``rp`` parser on every call. Parsing does not
+    change a parser, so each call reuses the one built with the same plugin
+    lookup. A test that swaps ``_load_cli_plugins`` or ``entry_points`` gets its own."""
+    import importlib.metadata
+
+    import researcher_profiles.cli._root as root
+
+    real = root.build_parser
+    built: dict = {}
+
+    def build_parser(*, load_plugins: bool = True):
+        key = (load_plugins, root._load_cli_plugins, importlib.metadata.entry_points)
+        if key not in built:
+            built[key] = real(load_plugins=load_plugins)
+        return built[key]
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(root, "build_parser", build_parser)
+        yield
+
+
 @pytest.fixture(scope="session")
-def _config_homes(tmp_path_factory):
-    """One new, empty config home per test. Not ``mktemp`` per test: that scans
-    every directory made before it, so it slows down as the suite grows."""
-    root = tmp_path_factory.mktemp("xdg")
+def _new_dirs(tmp_path_factory):
+    """``next(_new_dirs)`` -> a new, empty directory. Not ``mktemp`` per test:
+    that scans every directory made before it, so it slows down as the suite grows."""
+    root = tmp_path_factory.mktemp("t")
 
-    def homes():
+    def dirs():
         for n in itertools.count():
-            home = root / str(n)
-            home.mkdir()
-            yield home
+            path = root / str(n)
+            path.mkdir()
+            yield path
 
-    return homes()
+    return dirs()
+
+
+@pytest.fixture
+def tmp_path(_new_dirs) -> Path:
+    """pytest's own ``tmp_path``, made the quick way (see ``_new_dirs``)."""
+    return next(_new_dirs)
 
 
 @pytest.fixture(autouse=True)
-def _isolated_operator_config(monkeypatch, _config_homes):
+def _isolated_operator_config(monkeypatch, _new_dirs):
     """Hide an operator's own settings (root, database URL, retired ``RP_*`` names, login)."""
     from researcher_profiles.env import RETIRED_ENV_VARS
     from researcher_profiles.store.config import DATABASE_URL_ENV_VAR, PROFILES_ROOT_ENV_VAR
@@ -85,7 +136,7 @@ def _isolated_operator_config(monkeypatch, _config_homes):
         monkeypatch.delenv(name, raising=False)
     # The same applies to a stored `rp login`: a developer's real credentials.json
     # would otherwise supply a URL and token to every remote command.
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(next(_config_homes)))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(next(_new_dirs)))
     monkeypatch.delenv("RESEARCHER_PROFILES_TOKEN", raising=False)
 
 
@@ -277,23 +328,64 @@ def tei_server(monkeypatch) -> TeiEmulator:
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(scope="session")
+def _sqlite_engines():
+    return SqliteEnginePool()
+
+
 @pytest.fixture
-def empty_sql_store():
+def make_sql_store(_sqlite_engines):
+    """Factory: ``make_sql_store(url="sqlite://")`` -> a fresh, empty SQL store, for tests needing two.
+
+    An in-memory store gets a reused engine, emptied first (see ``SqliteEnginePool``).
+    """
+    from researcher_profiles.store.sql import SqlProfileStore
+
+    taken: list = []
+
+    def _make(url: str = "sqlite://", *, snapshot=None):
+        if url != "sqlite://":
+            return new_sql_store(url)
+        taken.append(_sqlite_engines.take(snapshot))
+        return SqlProfileStore(taken[-1])
+
+    yield _make
+    _sqlite_engines.give_back(taken)
+
+
+@pytest.fixture
+def empty_sql_store(make_sql_store):
     """An empty in-memory ``SqlProfileStore`` with its tables created."""
-    return new_sql_store()
+    return make_sql_store()
+
+
+@pytest.fixture(scope="session")
+def _jane_doe_pushed(_sqlite_engines, tmp_path_factory):
+    """``jane-doe`` put into an empty SQL store once: ``(snapshot, profile_id)``."""
+    from researcher_profiles import ResearcherProfile
+    from researcher_profiles.store.sql import SqlProfileStore
+
+    engine = _sqlite_engines.take()
+    src = copy_fixture("jane-doe", tmp_path_factory.mktemp("jane-sql"))
+    profile_id = SqlProfileStore(engine).put(ResearcherProfile.from_files(src))
+    snapshot = _sqlite_engines.snapshot(engine)
+    _sqlite_engines.give_back([engine])
+    return snapshot, profile_id
 
 
 @pytest.fixture
-def make_sql_store():
-    """Factory: ``make_sql_store(url="sqlite://")`` -> a fresh SQL store, for tests needing two."""
-    return new_sql_store
+def jane_doe_sql_store(make_sql_store, _jane_doe_pushed):
+    """``(store, profile_id)``: a SQL store holding ``jane-doe``, as ``store.put(jane_doe)``
+    leaves it. Copied from one put made per session."""
+    snapshot, profile_id = _jane_doe_pushed
+    return make_sql_store(snapshot=snapshot), profile_id
 
 
 @pytest.fixture(params=["filesystem", "sql"])
 def any_store(request, tmp_path: Path):
     """An empty store, once per backend (ids ``filesystem`` / ``sql``)."""
     if request.param == "sql":
-        return new_sql_store()
+        return request.getfixturevalue("empty_sql_store")
     from researcher_profiles.store import FilesystemProfileStore
 
     root = tmp_path / "profiles"

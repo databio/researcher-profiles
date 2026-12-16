@@ -691,6 +691,46 @@ def new_sql_store(url: str = "sqlite://"):
     return store
 
 
+class SqliteEnginePool:
+    """In-memory SQLite engines that outlive one test, for fast new SQL stores.
+
+    SQLAlchemy compiles each statement once per engine, so a store on a new
+    engine spent about half its first write compiling SQL. ``take`` hands out
+    an engine that has already done that, emptied back to just the created
+    ``rp_*`` tables by copying a template database over it. ``give_back``
+    returns engines once the test that took them is over.
+    """
+
+    def __init__(self):
+        self._free: list = []
+        self._empty = None
+
+    def take(self, snapshot=None):
+        """A free engine holding a copy of ``snapshot`` (default: just the empty tables)."""
+        from researcher_profiles.store.sql import SqlProfileStore
+
+        if self._empty is None:
+            self._empty = self.snapshot(new_sql_store().engine)
+        # Built the way SqlProfileStore("sqlite://") builds its own engine.
+        engine = self._free.pop() if self._free else SqlProfileStore("sqlite://").engine
+        with engine.connect() as dst:
+            (snapshot or self._empty).backup(dst.connection.driver_connection)
+        return engine
+
+    @staticmethod
+    def snapshot(engine):
+        """A copy of what ``engine``'s database holds now, for ``take`` to start from."""
+        import sqlite3
+
+        copy = sqlite3.connect(":memory:", check_same_thread=False)
+        with engine.connect() as src:
+            src.connection.driver_connection.backup(copy)
+        return copy
+
+    def give_back(self, engines) -> None:
+        self._free.extend(engines)
+
+
 def tier_from_header(request):
     """Caller resolver: the caller's tier comes from the ``X-Tier`` header."""
     from researcher_profiles.api.caller import Caller

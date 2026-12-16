@@ -21,7 +21,7 @@ from researcher_profiles.publish import build_site, render_profile
 from researcher_profiles.store import FilesystemProfileStore, ProfileNotFoundError
 from researcher_profiles.store.http import HttpProfileStore
 
-from .factories import FakeBackend, build_profile_dir, new_sql_store, patch_embedding_backends
+from .factories import FakeBackend, build_profile_dir, patch_embedding_backends
 
 pytestmark = pytest.mark.usefixtures("fake_backend")
 
@@ -122,9 +122,9 @@ def fs_store(indexed_root: Path) -> FilesystemProfileStore:
 
 
 @pytest.fixture
-def sql_store(indexed_root: Path):
+def sql_store(indexed_root: Path, empty_sql_store):
     """The same corpus ingested into SQL: ``put`` shreds the vectors into rows."""
-    store = new_sql_store()
+    store = empty_sql_store
     for slug in _RIDS:
         store.put(ResearcherProfile.from_files(indexed_root / slug))
     return store

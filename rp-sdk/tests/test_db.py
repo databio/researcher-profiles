@@ -71,9 +71,9 @@ RP_TABLES = {
 
 
 @pytest.fixture
-def jane_store(empty_sql_store, jane_doe) -> tuple[SqlProfileStore, str]:
+def jane_store(jane_doe_sql_store) -> tuple[SqlProfileStore, str]:
     """``jane-doe`` pushed into a store; returns ``(store, profile_id)``."""
-    return empty_sql_store, empty_sql_store.put(jane_doe)
+    return jane_doe_sql_store
 
 
 @pytest.fixture

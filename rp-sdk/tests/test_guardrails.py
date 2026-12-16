@@ -89,9 +89,20 @@ SCOPED_MODELS = {
 
 
 @functools.cache
+def _text(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+@functools.cache
 def _tree(path: Path) -> ast.Module:
     """A source file, parsed once for every check that walks it."""
-    return ast.parse(path.read_text(encoding="utf-8"))
+    return ast.parse(_text(path))
+
+
+def _mentions(path: Path, *words: str) -> bool:
+    """Whether the source holds any of ``words``. A file without the name has
+    no node that uses it, so a check can skip parsing it."""
+    return any(w in _text(path) for w in words)
 
 
 @pytest.fixture(scope="module")
@@ -417,6 +428,8 @@ class TestImportCost:
             rel = py.relative_to(src).as_posix()
             if rel == "store/db.py" or rel.startswith("store/sql/"):
                 continue
+            if not _mentions(py, "sqlmodel", "sqlalchemy"):
+                continue
             for node in ast.walk(_tree(py)):
                 names: list[str] = []
                 if isinstance(node, ast.Import):
@@ -621,7 +634,7 @@ class TestStoragePurity:
     def test_filesystem_era_names_are_gone(self):
         """``stamp_from_disk`` and ``post_write_hook`` were deleted outright: no alias, no shim."""
         for py in self.SRC.rglob("*.py"):
-            text = py.read_text(encoding="utf-8")
+            text = _text(py)
             for name in ("stamp_from_disk", "post_write_hook"):
                 assert name not in text, f"{py} still mentions {name}"
 
@@ -642,7 +655,7 @@ class TestStoragePurity:
         offenders = [
             py.relative_to(self.SRC).as_posix()
             for py in self.SRC.rglob("*.py")
-            if "_attach" in py.read_text(encoding="utf-8")
+            if "_attach" in _text(py)
         ]
         assert offenders == [], (
             f"these modules still attach methods at import time: {offenders}. "
@@ -656,6 +669,8 @@ class TestStoragePurity:
         for py in self.SRC.rglob("*.py"):
             rel = py.relative_to(self.SRC).as_posix()
             if rel == "storage.py" or rel.startswith(("client/", "store/")):
+                continue
+            if not _mentions(py, *banned):
                 continue
             tree = _tree(py)
             for node in ast.walk(tree):
@@ -704,6 +719,8 @@ class TestStoragePurity:
         for py in self.SRC.rglob("*.py"):
             rel = py.relative_to(self.SRC).as_posix()
             if rel in self.ROOT_READERS or rel.startswith("store/"):
+                continue
+            if not _mentions(py, "root"):
                 continue
             tree = _tree(py)
             for node in ast.walk(tree):

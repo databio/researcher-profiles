@@ -890,8 +890,13 @@ def served_dead_links(get: Any, profile_url: str) -> list[DeadLink]:
 # ---------------------------------------------------------------------------
 
 
+@lru_cache(maxsize=None)
 def schema_fingerprint() -> str:
-    """SHA-256 over the canonical JSON Schema bundle."""
+    """SHA-256 over the canonical JSON Schema bundle.
+
+    Computed once per process: the bundle comes from the code alone, and
+    building it took longer than validating a whole profile.
+    """
     raw = json.dumps(build_schemas(), sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
