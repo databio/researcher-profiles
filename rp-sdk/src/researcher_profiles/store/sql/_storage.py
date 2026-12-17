@@ -9,6 +9,7 @@ from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, Optional
 
 from pydantic import ValidationError
+from sqlalchemy import bindparam
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import Session, select
 
@@ -55,6 +56,12 @@ from ._unit import UnitOfWork, current_unit, memo_for
 
 if TYPE_CHECKING:  # pragma: no cover
     from ._store import SqlProfileStore
+
+#: One artifact row, prebuilt: building a SELECT costs more than running it.
+_ARTIFACT_ROW = select(ArtifactRow).where(
+    ArtifactRow.profile_id == bindparam("profile_id"),
+    ArtifactRow.content_url == bindparam("content_url"),
+)
 
 
 class SqlArtifactStorage(ArtifactStorage):
@@ -312,9 +319,7 @@ class SqlArtifactStorage(ArtifactStorage):
 
     def _artifact_row(self, s: Session, content_url: str) -> Optional[ArtifactRow]:
         return s.exec(
-            select(ArtifactRow)
-            .where(ArtifactRow.profile_id == self._profile_id)
-            .where(ArtifactRow.content_url == content_url)
+            _ARTIFACT_ROW, params={"profile_id": self._profile_id, "content_url": content_url}
         ).first()
 
     def artifact_text(self, content_url: str) -> Optional[str]:

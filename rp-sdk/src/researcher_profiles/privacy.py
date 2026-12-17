@@ -107,12 +107,20 @@ def project_document(profile: ProfileDocument, viewer: ViewerTier) -> ProfileDoc
     held back over HTTP is held back everywhere.
     """
     tiers = section_tiers(profile)
-    projected = profile.model_copy(deep=True)
+    # A shallow copy: withheld fields are replaced, never changed in place, and
+    # the manifest entries that get stamped below are copied first. ``profile``
+    # (which the store caches) is never touched, and the whole document is not
+    # copied on every read.
+    projected = profile.model_copy()
     for section, fields in SECTION_FIELDS.items():
         if not tier_allows(viewer, tiers[section]):
             for name in fields:
                 value = getattr(profile, name, None)
                 setattr(projected, name, [] if isinstance(value, list) else None)
+    if projected.has_part:
+        projected.has_part = [ref.model_copy() for ref in projected.has_part]
+    if projected.subject_of:
+        projected.subject_of = [ref.model_copy() for ref in projected.subject_of]
     _stamp_access_rights(projected)
     return projected
 

@@ -21,6 +21,7 @@ error types import on a core-only install.
 
 from __future__ import annotations
 
+import os
 import re
 import threading
 from typing import Any
@@ -106,6 +107,28 @@ def _float(value: Any) -> float | None:
         return None
 
 
+#: ``(SSL_CERT_FILE, SSL_CERT_DIR) -> context``: see :func:`_tls_context`.
+_TLS_CONTEXTS: dict[tuple[str | None, str | None], Any] = {}
+
+
+def _tls_context() -> Any:
+    """The TLS context httpx builds by default, built once per CA setting.
+
+    Loading the CA bundle takes about 10 ms, and a client is made per request
+    that needs one. The context is keyed on the environment variables httpx
+    reads, so it is the one httpx would build. Only these clients use it, and
+    all of them speak HTTP/1.1, so the ALPN setting httpcore puts on it at
+    each connect is always the same.
+    """
+    import httpx
+
+    key = (os.environ.get("SSL_CERT_FILE"), os.environ.get("SSL_CERT_DIR"))
+    ctx = _TLS_CONTEXTS.get(key)
+    if ctx is None:
+        ctx = _TLS_CONTEXTS[key] = httpx.create_ssl_context()
+    return ctx
+
+
 class OpenAlexClient:
     """The only code that sends HTTP to OpenAlex, and the only holder of the key.
 
@@ -140,6 +163,7 @@ class OpenAlexClient:
             timeout=timeout,
             follow_redirects=False,
             transport=transport,
+            verify=_tls_context() if transport is None else True,
         )
         self._owns_http = True
         self._parent: OpenAlexClient | None = None

@@ -6,7 +6,7 @@ The package leaf: imports nothing from its siblings, to avoid a cycle.
 from typing import Any, Optional
 
 from pydantic import ValidationError
-from sqlalchemy import delete, insert
+from sqlalchemy import bindparam, delete, insert
 from sqlalchemy import inspect as sa_inspect
 from sqlmodel import Session, select
 
@@ -56,15 +56,22 @@ def _is_memory_sqlite(url: str) -> bool:
     return tail in ("", "/", ":memory:", "/:memory:") or "mode=memory" in url
 
 
+# Prebuilt statements for reads every write unit runs. Building a SELECT and
+# its cache key takes about 40 us, longer than the database takes to answer it.
+_ARTIFACT_ROWS = (
+    select(ArtifactRow)
+    .where(ArtifactRow.profile_id == bindparam("profile_id"))
+    .order_by(ArtifactRow.manifest_slot, ArtifactRow.ordinal, ArtifactRow.content_url)
+)
+_PAPER_IDS = select(PaperRow.paper_id).where(PaperRow.profile_id == bindparam("profile_id"))
+_ARTIFACT_ADDRESSES = select(ArtifactRow.content_url, ArtifactRow.role, ArtifactRow.paper_id).where(
+    ArtifactRow.profile_id == bindparam("profile_id")
+)
+
+
 def artifact_rows(s: Session, profile_id: int) -> list[ArtifactRow]:
     """Every ``rp_artifacts`` row of one profile, in manifest order."""
-    return list(
-        s.exec(
-            select(ArtifactRow)
-            .where(ArtifactRow.profile_id == profile_id)
-            .order_by(ArtifactRow.manifest_slot, ArtifactRow.ordinal, ArtifactRow.content_url)
-        ).all()
-    )
+    return list(s.exec(_ARTIFACT_ROWS, params={"profile_id": profile_id}).all())
 
 
 def insert_rows(s: Session, rows: list[Any]) -> None:
@@ -134,15 +141,11 @@ def list_columns_for(s: Session, profile_id: int, document: Any) -> dict[str, An
     from ...profile.payloads import list_facts
     from ...schema import ProfileDocument
 
-    paper_ids = list(s.exec(select(PaperRow.paper_id).where(PaperRow.profile_id == profile_id)))
+    paper_ids = list(s.exec(_PAPER_IDS, params={"profile_id": profile_id}))
     # The rule ``SqlArtifactStorage.load_summaries`` keys summaries by.
     summary_ids = {
         sid
-        for row in s.exec(
-            select(ArtifactRow.content_url, ArtifactRow.role, ArtifactRow.paper_id).where(
-                ArtifactRow.profile_id == profile_id
-            )
-        )
+        for row in s.exec(_ARTIFACT_ADDRESSES, params={"profile_id": profile_id})
         if (row.role in SUMMARY_ROLES or row.content_url.endswith(SUMMARY_SUFFIX))
         and (sid := _summary_id(row))
     }
