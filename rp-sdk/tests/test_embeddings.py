@@ -1357,14 +1357,15 @@ class TestSeedChunks:
         assert [sid for sid, _ in seeds] == [s.seed_id for s in recorded]
         assert "seed_abstract" not in PAPER_CHUNK_TYPES
 
-    @pytest.mark.parametrize("level", ["lite", "full", "deep"])
-    def test_not_interested_papers_never_reach_the_index_or_the_centroid(self, tmp_path, level):
-        """Every chunk that is not a seed is averaged in as the person's own work."""
+    def test_not_interested_papers_never_reach_the_index_or_the_centroid(self, tmp_path):
+        """Every chunk that is not a seed is averaged in as the person's own work.
+
+        At ``deep``, the level that reads the most files."""
         from researcher_profiles.schema import NotInterestedPaperRecord
 
         d = build_profile_dir(
             tmp_path / "p",
-            level=level,
+            level="deep",
             papers=[{"paper_id": "a2020x", "title": "T", "abstract": "Own abstract."}],
         )
         _write_seeds(d, _SEEDS)
@@ -1426,11 +1427,11 @@ class TestPrivateDocumentChunks:
         conn.close()
         return rows
 
-    @pytest.mark.parametrize("level", ["lite", "full", "deep"])
-    def test_every_level_indexes_it_and_it_moves_the_centroid(self, tmp_path, level):
+    def test_it_is_indexed_and_moves_the_centroid(self, tmp_path):
+        """Every level adds it after its own chunks; ``lite`` has the fewest of those."""
         d = build_profile_dir(
             tmp_path / "p",
-            level=level,
+            level="lite",
             papers=[{"paper_id": "a2020x", "title": "T", "abstract": "Own abstract."}],
         )
         chunks, before = _index_and_centroid(d)

@@ -18,39 +18,9 @@
         "name": "Breast Neoplasms"
       },
       {
-        "descriptor": "D002583",
-        "major": false,
-        "name": "Uterine Cervical Neoplasms"
-      },
-      {
         "descriptor": "D003906",
         "major": true,
         "name": "Developing Countries"
-      },
-      {
-        "descriptor": "D005260",
-        "major": false,
-        "name": "Female"
-      },
-      {
-        "descriptor": "D006801",
-        "major": false,
-        "name": "Humans"
-      },
-      {
-        "descriptor": "D008113",
-        "major": false,
-        "name": "Liver Neoplasms"
-      },
-      {
-        "descriptor": "D008175",
-        "major": false,
-        "name": "Lung Neoplasms"
-      },
-      {
-        "descriptor": "D008297",
-        "major": false,
-        "name": "Male"
       },
       {
         "descriptor": "D009369",
@@ -58,74 +28,9 @@
         "name": "Neoplasms"
       },
       {
-        "descriptor": "D011203",
-        "major": false,
-        "name": "Poverty"
-      },
-      {
-        "descriptor": "D011471",
-        "major": false,
-        "name": "Prostatic Neoplasms"
-      },
-      {
-        "descriptor": "D012307",
-        "major": false,
-        "name": "Risk Factors"
-      },
-      {
-        "descriptor": "D012907",
-        "major": false,
-        "name": "Smoking"
-      },
-      {
-        "descriptor": "D013274",
-        "major": false,
-        "name": "Stomach Neoplasms"
-      },
-      {
-        "descriptor": "D014943",
-        "major": false,
-        "name": "Global Health"
-      },
-      {
-        "descriptor": "D015179",
-        "major": false,
-        "name": "Colorectal Neoplasms"
-      },
-      {
-        "descriptor": "D015992",
-        "major": false,
-        "name": "Body Mass Index"
-      },
-      {
-        "descriptor": "D015994",
-        "major": false,
-        "name": "Incidence"
-      },
-      {
-        "descriptor": "D015995",
-        "major": false,
-        "name": "Prevalence"
-      },
-      {
-        "descriptor": "D015996",
-        "major": false,
-        "name": "Survival Rate"
-      },
-      {
         "descriptor": "D019049",
         "major": true,
         "name": "Developed Countries"
-      },
-      {
-        "descriptor": "D050177",
-        "major": false,
-        "name": "Overweight"
-      },
-      {
-        "descriptor": "D057185",
-        "major": false,
-        "name": "Sedentary Behavior"
       }
     ],
     "name": "Global cancer statistics, 2012",

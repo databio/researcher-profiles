@@ -936,9 +936,20 @@ class TestPushKeepsWithheld:
         assert "manifest_splice" in body["features"]
 
 
+def _empty_server(tmp_path: Path):
+    """An empty directory store at ``tmp_path / "server"``."""
+    from researcher_profiles.store import FilesystemProfileStore
+
+    (tmp_path / "server").mkdir()
+    return FilesystemProfileStore(tmp_path / "server")
+
+
 class TestPushKeepsTheOwnersLists:
     """Seeds, not-interested papers and private documents live only on the server: a
-    rebuild must not wipe them."""
+    rebuild must not wipe them.
+
+    Both stores keep the lists. Which list wins a work they share is settled in the
+    staged folder before either store commits, so those tests use the directory store."""
 
     KEPT = {"seed_papers": 1, "not_interested_papers": 1, "private_documents": 1}
 
@@ -1063,7 +1074,7 @@ class TestPushKeepsTheOwnersLists:
         assert self._listed(empty_sql_store.get(SLUG)) == (["W9"], ["W8"], ["d1a"])
 
     def test_a_paper_turned_down_on_the_server_stays_off_the_interest_list(
-        self, make_api_client, fixture_profile, any_store, fake_backend
+        self, make_api_client, fixture_profile, tmp_path, fake_backend
     ):
         """A stale local copy still lists the seed and knows nothing of the owner's choice."""
         import hashlib
@@ -1082,48 +1093,50 @@ class TestPushKeepsTheOwnersLists:
             ]
         )
         local.build_manifest(write=True)
-        http = make_api_client(any_store)
+        store = _empty_server(tmp_path)
+        http = make_api_client(store)
         stale = build_profile_archive(src).data
         assert _put_archive(http, stale).status_code == 200
-        any_store.get(SLUG).add_not_interested_papers(
+        store.get(SLUG).add_not_interested_papers(
             [NotInterestedPaperRecord(title="Was wanted", openalex_id="W1", doi="10.1/was")]
         )
         for mode in ("replace", "merge"):
             r = _put_archive(http, stale, mode=mode)
             assert r.status_code == 200, r.text
-            any_store.evict(SLUG)
-            prof = any_store.get(SLUG)
+            store.evict(SLUG)
+            prof = store.get(SLUG)
             assert self._listed(prof)[:2] == (["W2"], ["W1"]), mode
             # The list was rewritten, so its manifest entry names the new bytes.
             url = SEED_PAPERS_URL
             entry = next(e for e in prof.manifest() if e.content_url == url)
-            stored = any_store.artifact_bytes(SLUG, url)
+            stored = store.artifact_bytes(SLUG, url)
             assert entry.sha256 == hashlib.sha256(stored).hexdigest(), mode
 
     def test_a_kept_interest_paper_beats_an_archives_old_not_interested_list(
-        self, make_api_client, fixture_profile, any_store
+        self, make_api_client, fixture_profile, tmp_path
     ):
         from researcher_profiles import ResearcherProfile
         from researcher_profiles.api.upload import build_profile_archive
         from researcher_profiles.schema import NotInterestedPaperRecord, SeedPaperRecord
 
+        store = _empty_server(tmp_path)
         src = fixture_profile(SLUG, drop_index=True)
         local = ResearcherProfile.from_files(src)
         local.save_not_interested_papers(
             [NotInterestedPaperRecord(title=t, openalex_id=t) for t in ("W1", "W3")]
         )
         local.build_manifest(write=True)
-        http = make_api_client(any_store)
+        http = make_api_client(store)
         stale = build_profile_archive(src).data
         assert _put_archive(http, stale).status_code == 200
-        any_store.get(SLUG).add_seed_papers([SeedPaperRecord(title="Back on", openalex_id="W1")])
+        store.get(SLUG).add_seed_papers([SeedPaperRecord(title="Back on", openalex_id="W1")])
         assert _put_archive(http, stale).status_code == 200
-        any_store.evict(SLUG)
-        assert self._listed(any_store.get(SLUG))[:2] == (["W1"], ["W3"])
+        store.evict(SLUG)
+        assert self._listed(store.get(SLUG))[:2] == (["W1"], ["W3"])
 
     @pytest.mark.parametrize("name", ["not_interested_papers", "seed_papers"])
     def test_a_list_with_an_entry_nobody_can_name_is_refused(
-        self, make_api_client, fixture_profile, any_store, name
+        self, make_api_client, fixture_profile, tmp_path, name
     ):
         """Stored, it would fail every later edit of either list."""
         import json
@@ -1131,14 +1144,15 @@ class TestPushKeepsTheOwnersLists:
         from researcher_profiles import ResearcherProfile
         from researcher_profiles.api.upload import build_profile_archive
 
+        store = _empty_server(tmp_path)
         src = fixture_profile(SLUG, drop_index=True)
         ResearcherProfile.from_files(src).save_not_interested_papers([])
         (src / "sources" / f"{name}.jsonld").write_text(json.dumps({"hasPart": [{"name": "x"}]}))
-        http = make_api_client(any_store)
+        http = make_api_client(store)
         r = _put_archive(http, build_profile_archive(src).data)
         assert r.status_code == 400, r.text
         assert "needs an OpenAlex id or a DOI" in r.text
-        assert not any_store.exists(SLUG)
+        assert not store.exists(SLUG)
 
     def test_one_interest_paper_listed_twice_does_not_cost_the_index(
         self, fixture_profile, any_store, fake_backend
@@ -1219,6 +1233,10 @@ def _document(*urls: str) -> bytes:
     return json.dumps(doc).encode()
 
 
+#: The one file every archive must carry.
+_DOC = ("profile.jsonld", _document(), {})
+
+
 class TestWhatArrivedIsWhatIsStored:
     """A pushed profile holds the files its archive carried, and nothing else."""
 
@@ -1233,20 +1251,13 @@ class TestWhatArrivedIsWhatIsStored:
 
     @pytest.mark.parametrize(
         "spell",
-        [
-            lambda outside: str(outside),
-            lambda outside: f"../{outside.name}",
-            lambda outside: f"sources/../../{outside.name}",
-            lambda outside: f"file://{outside}",
-            lambda _outside: "./sources/web/x.md",
-            lambda _outside: "sources//web/x.md",
-            lambda _outside: "sources/%2e%2e/x.md",
-        ],
-        ids=["absolute", "parent", "nested-parent", "scheme", "dot", "double-slash", "escaped"],
+        [lambda outside: str(outside), lambda _outside: "sources/%2e%2e/x.md"],
+        ids=["absolute", "escaped"],
     )
     def test_a_manifest_that_names_no_file_of_the_profile_is_refused(
         self, make_api_client, store, tmp_path, spell
     ):
+        """Every other spelling is a ``ProfilePath`` case in test_folder.py."""
         outside = tmp_path / "outside.md"
         outside.write_text("not part of the profile")
         payload = _tar_of(("profile.jsonld", _document(spell(outside)), {}))
@@ -1283,79 +1294,13 @@ class TestWhatArrivedIsWhatIsStored:
         assert missing.status_code == 404
         assert "not uploaded" in missing.json()["detail"]
 
-    DOC = ("profile.jsonld", _document(), {})
-
-    @pytest.mark.parametrize(
-        "members, detail",
-        [
-            (
-                [
-                    DOC,
-                    (
-                        "sources/cv.md",
-                        b"",
-                        {"type": tarfile.LNKTYPE, "linkname": "profile.jsonld"},
-                    ),
-                ],
-                "only plain files",
-            ),
-            ([DOC, ("sources/cv.md", b"", {"type": tarfile.FIFOTYPE})], "only plain files"),
-            ([DOC, ("sources/cv.md", b"1", {}), ("sources/cv.md", b"2", {})], "twice"),
-            ([DOC, ("sources/cv.md", b"1", {}), ("./sources/cv.md", b"2", {})], "twice"),
-            ([DOC, ("sources", b"1", {}), ("sources/cv.md", b"2", {})], "a file and a folder"),
-            ([DOC, ("/".join("abcdefghi"), b"1", {})], "not a usable file name"),
-        ],
-        ids=["hard-link", "pipe", "repeated", "repeated-dot", "file-and-folder", "too-deep"],
-    )
-    def test_an_archive_of_anything_but_named_files_is_refused(
-        self, make_api_client, store, members, detail
-    ):
-        r = _put_archive(make_api_client(store), _tar_of(*members))
+    def test_an_archive_with_a_member_that_is_not_a_file_is_refused(self, make_api_client, store):
+        """Every kind of refused member is a case in ``TestUnpackArchive``."""
+        link = ("sources/cv.md", b"", {"type": tarfile.LNKTYPE, "linkname": "profile.jsonld"})
+        r = _put_archive(make_api_client(store), _tar_of(_DOC, link))
         assert r.status_code == 400
-        assert detail in r.json()["detail"]
+        assert "only plain files" in r.json()["detail"]
         assert store.list_slugs() == []
-
-    def test_an_archive_that_unpacks_too_large_is_refused(
-        self, make_api_client, store, monkeypatch
-    ):
-        from researcher_profiles.api import upload
-
-        http = make_api_client(store)
-        blank = b"\0" * 4096
-        pages = [(f"sources/web/{i}.md", blank, {}) for i in range(8)]
-
-        monkeypatch.setattr(upload, "MAX_UNPACKED_BYTES", 16384)
-        r = _put_archive(http, _tar_of(self.DOC, *pages))
-        assert r.status_code == 400 and "too large" in r.json()["detail"]
-
-        monkeypatch.setattr(upload, "MAX_UNPACKED_BYTES", 1 << 20)
-        monkeypatch.setattr(upload, "MAX_MEMBERS", 4)
-        r = _put_archive(http, _tar_of(self.DOC, *pages))
-        assert r.status_code == 400 and "more than 4" in r.json()["detail"]
-
-        # Bytes no member accounts for count too.
-        monkeypatch.setattr(upload._Unpacked, "left", 1024)
-        r = _put_archive(http, _tar_of(self.DOC))
-        assert r.status_code == 400 and "too large" in r.json()["detail"]
-        assert store.list_slugs() == []
-
-    @pytest.mark.parametrize(
-        "pax",
-        [
-            {"comment": "x" * (1 << 20)},
-            {
-                "GNU.sparse.major": "1",
-                "GNU.sparse.minor": "0",
-                "GNU.sparse.name": "sources/cv.md",
-                "GNU.sparse.realsize": "1",
-            },
-        ],
-        ids=["long", "sparse"],
-    )
-    def test_an_extended_header_is_bounded(self, make_api_client, store, pax):
-        payload = _tar_of(self.DOC, ("sources/cv.md", b"1\n0\n1\n", {"pax_headers": pax}))
-        r = _put_archive(make_api_client(store), payload)
-        assert r.status_code == 400, r.text
 
     def test_a_search_index_is_built_here_not_taken(
         self, make_api_client, fixture_profile, tmp_path, fake_backend, monkeypatch
@@ -1404,6 +1349,87 @@ class TestWhatArrivedIsWhatIsStored:
         assert "expertise" in found("private")
         assert "expertise" not in found("public")
         assert opened and not any(b"sent_by_the_client" in data for data in opened)
+
+
+class TestUnpackArchive:
+    """``unpack_archive`` refuses the whole archive for one member that is not a named
+    plain file, or for its size. A push turns the refusal into a 400 and stores nothing."""
+
+    @staticmethod
+    def _unpack(data: bytes, tmp_path: Path, name: str = "staged"):
+        from researcher_profiles.api.upload import unpack_archive
+        from researcher_profiles.profile.folder import ProfileFolder
+
+        return unpack_archive(data, ProfileFolder(tmp_path / name, create=True))
+
+    @pytest.mark.parametrize(
+        "members, detail",
+        [
+            (
+                [
+                    _DOC,
+                    (
+                        "sources/cv.md",
+                        b"",
+                        {"type": tarfile.LNKTYPE, "linkname": "profile.jsonld"},
+                    ),
+                ],
+                "only plain files",
+            ),
+            ([_DOC, ("sources/cv.md", b"", {"type": tarfile.FIFOTYPE})], "only plain files"),
+            ([_DOC, ("sources/cv.md", b"1", {}), ("sources/cv.md", b"2", {})], "twice"),
+            ([_DOC, ("sources/cv.md", b"1", {}), ("./sources/cv.md", b"2", {})], "twice"),
+            ([_DOC, ("sources", b"1", {}), ("sources/cv.md", b"2", {})], "a file and a folder"),
+            ([_DOC, ("/".join("abcdefghi"), b"1", {})], "not a usable file name"),
+        ],
+        ids=["hard-link", "pipe", "repeated", "repeated-dot", "file-and-folder", "too-deep"],
+    )
+    def test_anything_but_named_files_is_refused(self, tmp_path, members, detail):
+        from researcher_profiles.store import UploadError
+
+        with pytest.raises(UploadError, match=detail):
+            self._unpack(_tar_of(*members), tmp_path)
+
+    def test_an_archive_that_unpacks_too_large_is_refused(self, tmp_path, monkeypatch):
+        from researcher_profiles.api import upload
+        from researcher_profiles.store import UploadError
+
+        blank = b"\0" * 4096
+        pages = [(f"sources/web/{i}.md", blank, {}) for i in range(8)]
+
+        monkeypatch.setattr(upload, "MAX_UNPACKED_BYTES", 16384)
+        with pytest.raises(UploadError, match="too large"):
+            self._unpack(_tar_of(_DOC, *pages), tmp_path, "bytes")
+
+        monkeypatch.setattr(upload, "MAX_UNPACKED_BYTES", 1 << 20)
+        monkeypatch.setattr(upload, "MAX_MEMBERS", 4)
+        with pytest.raises(UploadError, match="more than 4"):
+            self._unpack(_tar_of(_DOC, *pages), tmp_path, "members")
+
+        # Bytes no member accounts for count too.
+        monkeypatch.setattr(upload._Unpacked, "left", 1024)
+        with pytest.raises(UploadError, match="too large"):
+            self._unpack(_tar_of(_DOC), tmp_path, "padding")
+
+    @pytest.mark.parametrize(
+        "pax",
+        [
+            {"comment": "x" * (1 << 20)},
+            {
+                "GNU.sparse.major": "1",
+                "GNU.sparse.minor": "0",
+                "GNU.sparse.name": "sources/cv.md",
+                "GNU.sparse.realsize": "1",
+            },
+        ],
+        ids=["long", "sparse"],
+    )
+    def test_an_extended_header_is_bounded(self, tmp_path, pax):
+        from researcher_profiles.store import UploadError
+
+        payload = _tar_of(_DOC, ("sources/cv.md", b"1\n0\n1\n", {"pax_headers": pax}))
+        with pytest.raises(UploadError):
+            self._unpack(payload, tmp_path)
 
 
 #: A host's own push response fields, set on ``request.state.push_response_extra``.

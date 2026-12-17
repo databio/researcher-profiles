@@ -982,13 +982,17 @@ class TestProfileFilesOnDisk:
 
         offenders = []
         for py in sorted(self.SRC.rglob("*.py")):
+            if not _mentions(py, "content_url", "contentUrl", "segments"):
+                continue
             for node in ast.walk(_tree(py)):
                 joined: list[ast.AST] = []
                 if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
                     joined = [node.left, node.right]
                 elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                    on = ast.unparse(node.func.value)
-                    if node.func.attr == "joinpath" or (on, node.func.attr) == ("os.path", "join"):
+                    attr = node.func.attr
+                    if attr == "joinpath" or (
+                        attr == "join" and ast.unparse(node.func.value) == "os.path"
+                    ):
                         joined = list(node.args)
                 if any(map(names_one, joined)):
                     rel = py.relative_to(self.SRC).as_posix()

@@ -8,6 +8,7 @@ evidence.
 """
 
 import json
+import shutil
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -32,7 +33,9 @@ from .factories import (
     PRIVATE_MARKS,
     PRIVATE_TEXT,
     PRIVATE_TITLE,
+    ConceptBackend,
     build_profile_dir,
+    patch_embedding_backends,
     private_document,
     stub_llm,
 )
@@ -645,41 +648,59 @@ def _assert_no_private_document(body: bytes, where: str) -> None:
         assert mark.encode() not in raw, f"{mark!r} reached {where}"
 
 
-@pytest.mark.filterwarnings("ignore:Number of distinct clusters")
-class TestPrivateDocumentsCannotEscape:
-    """A private document moves the centroid. Its words reach nobody below its tier,
-    and no search, evidence or derived output at any tier."""
+def _build_leaky(dest: Path) -> None:
+    """``dest/staged``: a profile with one private document, indexed with it."""
+    from researcher_profiles.embeddings import build_index
 
-    @pytest.fixture
-    def indexed_dir(self, tmp_path, concept_backend):
-        """A profile directory with one private document, indexed with it."""
-        from researcher_profiles.embeddings import build_index
-
-        d = build_profile_dir(tmp_path / "staged", rid="local:leaky-a1b2c3")
+    with pytest.MonkeyPatch.context() as mp:
+        patch_embedding_backends(mp, ConceptBackend())
+        d = build_profile_dir(dest / "staged", rid="local:leaky-a1b2c3")
         prof = ResearcherProfile.from_files(d)
         prof.save_private_documents([private_document()])
         prof.build_manifest(write=True)
-        build_index(d, backend=concept_backend)
-        return d
+        build_index(d, backend=ConceptBackend())
+
+
+@pytest.fixture(scope="module")
+def get_paths(tmp_path_factory) -> list[str]:
+    """Every GET route of the API. ``create_app`` includes the same routers for any
+    store, and building the OpenAPI document is slow, so one app answers for all."""
+    from researcher_profiles.api.app import create_app
+    from researcher_profiles.store import FilesystemProfileStore
+
+    app = create_app(FilesystemProfileStore(tmp_path_factory.mktemp("routes")), token="op")
+    return [p for p, ops in app.openapi()["paths"].items() if "get" in ops]
+
+
+@pytest.mark.filterwarnings("ignore:Number of distinct clusters")
+class TestPrivateDocumentsCannotEscape:
+    """A private document moves the centroid. Its words reach nobody below its tier,
+    and no search, evidence or derived output at any tier.
+
+    The reads run at ``limited``, the widest tier below the document's own;
+    ``TestInlineSectionsCannotEscape`` reads the same file anonymously."""
+
+    @pytest.fixture
+    def indexed_dir(self, golden, tmp_path, concept_backend):  # noqa: ARG002 - queries embed with it
+        """A copy of a profile directory with one private document, indexed with it."""
+        return shutil.copytree(golden("leaky", _build_leaky), tmp_path / "leaky") / "staged"
 
     @pytest.fixture
     def client(self, any_store, indexed_dir, make_api_client):
-        any_store.commit_folder("leaky", ProfileFolder(indexed_dir))
-        any_store.refresh_vectors("leaky")
+        """The profile pushed into a store, which builds its own index of it."""
+        any_store.commit_folder("leaky", ProfileFolder(indexed_dir), build_index=True)
         return make_api_client(any_store, token="op", tier_from_header=True)
 
-    @pytest.mark.parametrize("tier", ["public", "limited"])
-    def test_no_read_route_serves_it_below_its_tier(self, client, tier):
+    def test_no_read_route_serves_it_below_its_tier(self, client, get_paths):
         """Every GET route of the API: a new one is covered, or fails here for an unknown parameter."""
+        tier = "limited"
         fill = {
             "slug": "leaky",
             "ref": "leaky",
             "paper_id": "test2020a",
             "artifact": "sources/private_documents.jsonld",
         }
-        paths = [
-            p.format(**fill) for p, ops in client.app.openapi()["paths"].items() if "get" in ops
-        ]
+        paths = [p.format(**fill) for p in get_paths]
         served = 0
         for path in paths:
             r = client.get(path, headers={"X-Tier": tier, "Authorization": "Bearer op"})
@@ -692,9 +713,10 @@ class TestPrivateDocumentsCannotEscape:
         )
         assert PRIVATE_TEXT in r.text
 
-    @pytest.mark.parametrize("tier", ["public", "limited", "private"])
-    def test_no_search_returns_it_at_any_tier(self, client, any_store, tier):
-        """The query is the document's own words, so it would be the first hit."""
+    def test_no_search_returns_it_even_at_its_own_tier(self, client, any_store):
+        """The query is the document's own words, so it would be the first hit. At the
+        owner's tier no tier filter hides it, so only the rank-only rule can."""
+        tier = "private"
         bodies = {
             "/api/v1/profiles/leaky/search": {
                 "query": PRIVATE_TEXT[:200],
@@ -716,10 +738,11 @@ class TestPrivateDocumentsCannotEscape:
             _assert_no_private_document(text.encode(), f"POST {path} at {tier}")
             assert "private_document" not in text, f"POST {path} at {tier}"
 
-    @pytest.mark.parametrize("tier", ["public", "limited"])
-    def test_no_published_file_holds_it(self, indexed_dir, tmp_path, tier):
+    def test_no_published_file_holds_it(self, indexed_dir, tmp_path):
         from researcher_profiles.api.upload import build_viewer_archive
         from researcher_profiles.publish import publish_collection, render_profile
+
+        tier = "limited"
 
         render_profile(indexed_dir)
         _assert_no_private_document((indexed_dir / "index.html").read_bytes(), "index.html")

@@ -87,53 +87,11 @@
       "is_major_topic": false
     },
     {
-      "descriptor_ui": "D002583",
-      "descriptor_name": "Uterine Cervical Neoplasms",
-      "qualifier_ui": "Q000453",
-      "qualifier_name": "epidemiology",
-      "is_major_topic": false
-    },
-    {
       "descriptor_ui": "D003906",
       "descriptor_name": "Developing Countries",
       "qualifier_ui": "Q000706",
       "qualifier_name": "statistics & numerical data",
       "is_major_topic": true
-    },
-    {
-      "descriptor_ui": "D005260",
-      "descriptor_name": "Female",
-      "qualifier_ui": null,
-      "qualifier_name": null,
-      "is_major_topic": false
-    },
-    {
-      "descriptor_ui": "D006801",
-      "descriptor_name": "Humans",
-      "qualifier_ui": null,
-      "qualifier_name": null,
-      "is_major_topic": false
-    },
-    {
-      "descriptor_ui": "D008113",
-      "descriptor_name": "Liver Neoplasms",
-      "qualifier_ui": "Q000453",
-      "qualifier_name": "epidemiology",
-      "is_major_topic": false
-    },
-    {
-      "descriptor_ui": "D008175",
-      "descriptor_name": "Lung Neoplasms",
-      "qualifier_ui": "Q000453",
-      "qualifier_name": "epidemiology",
-      "is_major_topic": false
-    },
-    {
-      "descriptor_ui": "D008297",
-      "descriptor_name": "Male",
-      "qualifier_ui": null,
-      "qualifier_name": null,
-      "is_major_topic": false
     },
     {
       "descriptor_ui": "D009369",
@@ -145,30 +103,9 @@
     {
       "descriptor_ui": "D009369",
       "descriptor_name": "Neoplasms",
-      "qualifier_ui": "Q000209",
-      "qualifier_name": "etiology",
-      "is_major_topic": false
-    },
-    {
-      "descriptor_ui": "D009369",
-      "descriptor_name": "Neoplasms",
-      "qualifier_ui": "Q000401",
-      "qualifier_name": "mortality",
-      "is_major_topic": false
-    },
-    {
-      "descriptor_ui": "D009369",
-      "descriptor_name": "Neoplasms",
       "qualifier_ui": "Q000453",
       "qualifier_name": "epidemiology",
       "is_major_topic": true
-    },
-    {
-      "descriptor_ui": "D009369",
-      "descriptor_name": "Neoplasms",
-      "qualifier_ui": "Q000517",
-      "qualifier_name": "prevention & control",
-      "is_major_topic": false
     },
     {
       "descriptor_ui": "D009369",
@@ -178,102 +115,11 @@
       "is_major_topic": false
     },
     {
-      "descriptor_ui": "D011203",
-      "descriptor_name": "Poverty",
-      "qualifier_ui": null,
-      "qualifier_name": null,
-      "is_major_topic": false
-    },
-    {
-      "descriptor_ui": "D011471",
-      "descriptor_name": "Prostatic Neoplasms",
-      "qualifier_ui": "Q000453",
-      "qualifier_name": "epidemiology",
-      "is_major_topic": false
-    },
-    {
-      "descriptor_ui": "D012307",
-      "descriptor_name": "Risk Factors",
-      "qualifier_ui": null,
-      "qualifier_name": null,
-      "is_major_topic": false
-    },
-    {
-      "descriptor_ui": "D012907",
-      "descriptor_name": "Smoking",
-      "qualifier_ui": "Q000009",
-      "qualifier_name": "adverse effects",
-      "is_major_topic": false
-    },
-    {
-      "descriptor_ui": "D013274",
-      "descriptor_name": "Stomach Neoplasms",
-      "qualifier_ui": "Q000453",
-      "qualifier_name": "epidemiology",
-      "is_major_topic": false
-    },
-    {
-      "descriptor_ui": "D014943",
-      "descriptor_name": "Global Health",
-      "qualifier_ui": null,
-      "qualifier_name": null,
-      "is_major_topic": false
-    },
-    {
-      "descriptor_ui": "D015179",
-      "descriptor_name": "Colorectal Neoplasms",
-      "qualifier_ui": "Q000453",
-      "qualifier_name": "epidemiology",
-      "is_major_topic": false
-    },
-    {
-      "descriptor_ui": "D015992",
-      "descriptor_name": "Body Mass Index",
-      "qualifier_ui": null,
-      "qualifier_name": null,
-      "is_major_topic": false
-    },
-    {
-      "descriptor_ui": "D015994",
-      "descriptor_name": "Incidence",
-      "qualifier_ui": null,
-      "qualifier_name": null,
-      "is_major_topic": false
-    },
-    {
-      "descriptor_ui": "D015995",
-      "descriptor_name": "Prevalence",
-      "qualifier_ui": null,
-      "qualifier_name": null,
-      "is_major_topic": false
-    },
-    {
-      "descriptor_ui": "D015996",
-      "descriptor_name": "Survival Rate",
-      "qualifier_ui": null,
-      "qualifier_name": null,
-      "is_major_topic": false
-    },
-    {
       "descriptor_ui": "D019049",
       "descriptor_name": "Developed Countries",
       "qualifier_ui": "Q000706",
       "qualifier_name": "statistics & numerical data",
       "is_major_topic": true
-    },
-    {
-      "descriptor_ui": "D050177",
-      "descriptor_name": "Overweight",
-      "qualifier_ui": "Q000453",
-      "qualifier_name": "epidemiology",
-      "is_major_topic": false
-    },
-    {
-      "descriptor_ui": "D057185",
-      "descriptor_name": "Sedentary Behavior",
-      "qualifier_ui": null,
-      "qualifier_name": null,
-      "is_major_topic": false
     }
   ],
   "referenced_works": [

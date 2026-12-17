@@ -85,10 +85,9 @@ class TestMeshScore:
     def test_rollup_ignores_inferred_ancestors(self):
         assert mesh_score([heading(BREAST)], [interest(NEOPLASMS, share=0.9)]) == 0.0
 
-    @pytest.mark.parametrize(
-        "exact", [interest(BREAST, 0), interest(BREAST)], ids=["declared-neutral", "inferred"]
-    )
-    def test_an_exact_entry_blocks_rollup(self, exact):
+    @pytest.mark.parametrize("weight", [0, None], ids=["declared-neutral", "inferred"])
+    def test_an_exact_entry_blocks_rollup(self, weight):
+        exact = interest(BREAST, weight)
         assert mesh_score([heading(BREAST)], [interest(NEOPLASMS, 1), exact]) == 0.0
 
     def test_the_sum_is_clamped(self):

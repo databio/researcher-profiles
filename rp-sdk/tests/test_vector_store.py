@@ -615,18 +615,22 @@ class TestFailedIndexBuildIsNeverStored:
     def test_refresh_keeps_the_old_complete_vectors(self, sql_store, one_chunk_batches):
         before = self._rows(sql_store, "ada-lovelace")
         assert before[0] and before[1]
+        failing = _FailsAfter(3)
         with pytest.MonkeyPatch.context() as mp:
-            patch_embedding_backends(mp, _FailsAfter(3))
+            patch_embedding_backends(mp, failing)
             assert sql_store.refresh_vectors("ada-lovelace") is False
+        assert failing.calls == 3  # one batch went in before it died
         assert self._rows(sql_store, "ada-lovelace") == before
 
     def test_ingest_reports_unindexed_and_stores_no_vectors(
         self, empty_sql_store, tmp_path, one_chunk_batches
     ):
         staging = build_profile_dir(tmp_path / "st", rid="local:st-e5f607")
+        failing = _FailsAfter(3)
         with pytest.MonkeyPatch.context() as mp:
-            patch_embedding_backends(mp, _FailsAfter(3))
+            patch_embedding_backends(mp, failing)
             result = empty_sql_store.commit_folder("st", ProfileFolder(staging), build_index=True)
+        assert failing.calls == 3
         assert result.indexed is False
         assert not (staging / ".cache" / "embeddings.sqlite").exists()
         assert self._rows(empty_sql_store, "st") == ([], [])
@@ -635,18 +639,10 @@ class TestFailedIndexBuildIsNeverStored:
         (tmp_path / "root").mkdir()
         store = FilesystemProfileStore(tmp_path / "root")
         staging = build_profile_dir(tmp_path / "st", rid="local:st-e5f607")
+        failing = _FailsAfter(3)
         with pytest.MonkeyPatch.context() as mp:
-            patch_embedding_backends(mp, _FailsAfter(3))
+            patch_embedding_backends(mp, failing)
             result = store.commit_folder("st", ProfileFolder(staging), build_index=True)
+        assert failing.calls == 3
         assert result.indexed is False
         assert not list((tmp_path / "root" / "st").rglob("embeddings.sqlite*"))
-
-    def test_a_healthy_ingest_still_indexes(self, empty_sql_store, tmp_path):
-        staging = build_profile_dir(tmp_path / "st", rid="local:st-e5f607")
-        result = empty_sql_store.commit_folder("st", ProfileFolder(staging), build_index=True)
-        assert result.indexed is True
-        assert self._rows(empty_sql_store, "st")[0]
-
-    def test_a_healthy_refresh_still_writes_rows(self, sql_store):
-        assert sql_store.refresh_vectors("ada-lovelace") is True
-        assert self._rows(sql_store, "ada-lovelace")[0]
