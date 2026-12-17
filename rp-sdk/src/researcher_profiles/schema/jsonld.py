@@ -5,6 +5,7 @@ Nothing here performs I/O against the network.
 
 import json
 from importlib import resources
+from json.encoder import encode_basestring as _encode_str
 from pathlib import Path
 from typing import Any
 
@@ -159,6 +160,9 @@ _RANK: dict[str, int] = {
 _UNRANKED = len(_RANK)
 
 
+_INF = float("inf")
+
+
 def _sort_key(key: str) -> tuple[int, str]:
     return (_RANK.get(key, _UNRANKED), key)
 
@@ -184,8 +188,97 @@ def canonical_dumps(obj: Any) -> str:
     trailing newline, so a version-controlled profile diffs cleanly and
     re-serializing an unchanged document is a byte-level no-op. The only
     writer of ``.jsonld`` bytes in the codebase.
+
+    The text is exactly ``json.dumps(canonicalize(obj), indent=2,
+    ensure_ascii=False)``. With ``indent`` the standard library encodes in
+    Python, and every save hashes the document, so :func:`_write_canonical`
+    sorts and writes in one pass. Anything it does not handle (a non-string
+    key, a value JSON cannot hold) takes the standard path, errors included.
     """
-    return json.dumps(canonicalize(obj), indent=2, ensure_ascii=False) + "\n"
+    out: list[str] = []
+    try:
+        _write_canonical(obj, out, "\n")
+    except _NotPlain:
+        return json.dumps(canonicalize(obj), indent=2, ensure_ascii=False) + "\n"
+    out.append("\n")
+    return "".join(out)
+
+
+#: Each key set's canonical order, worked out once: documents repeat the
+#: same few shapes (a paper, a grant, a manifest entry) many times.
+_KEY_ORDERS: dict[tuple[Any, ...], list[Any]] = {}
+
+
+def _key_order(obj: dict[Any, Any]) -> list[Any]:
+    keys = tuple(obj)
+    order = _KEY_ORDERS.get(keys)
+    if order is None:
+        if not all(isinstance(key, str) for key in keys):
+            raise _NotPlain
+        if len(_KEY_ORDERS) >= 4096:
+            _KEY_ORDERS.clear()
+        order = _KEY_ORDERS[keys] = sorted(keys, key=_sort_key)
+    return order
+
+
+class _NotPlain(Exception):
+    """A value :func:`_write_canonical` leaves to the standard encoder."""
+
+
+def _write_canonical(obj: Any, out: list[str], newline: str) -> None:
+    """Append ``obj``'s canonical text to ``out``; ``newline`` is its line break and indent.
+
+    Mirrors the standard library's encoder for ``indent=2``: the same type
+    checks in the same order, a comma and a new line between items, ``": "``
+    after a key, and ``{}`` or ``[]`` for an empty container.
+    """
+    if isinstance(obj, str):
+        out.append(_encode_str(obj))
+    elif obj is None:
+        out.append("null")
+    elif obj is True:
+        out.append("true")
+    elif obj is False:
+        out.append("false")
+    elif isinstance(obj, int):
+        out.append(int.__repr__(obj))
+    elif isinstance(obj, float):
+        if obj != obj or obj in (_INF, -_INF):
+            raise _NotPlain
+        out.append(float.__repr__(obj))
+    elif isinstance(obj, dict):
+        if not obj:
+            out.append("{}")
+            return
+        inner = newline + "  "
+        sep = "{" + inner
+        for key in _key_order(obj):
+            value = obj[key]
+            out.append(sep)
+            out.append(_encode_str(key))
+            if value.__class__ is str:
+                out.append(": " + _encode_str(value))
+            else:
+                out.append(": ")
+                _write_canonical(value, out, inner)
+            sep = "," + inner
+        out.append(newline + "}")
+    elif isinstance(obj, (list, tuple)):
+        if not obj:
+            out.append("[]")
+            return
+        inner = newline + "  "
+        sep = "[" + inner
+        for value in obj:
+            if value.__class__ is str:
+                out.append(sep + _encode_str(value))
+            else:
+                out.append(sep)
+                _write_canonical(value, out, inner)
+            sep = "," + inner
+        out.append(newline + "]")
+    else:
+        raise _NotPlain
 
 
 def read_jsonld(path: str | Path) -> Any:

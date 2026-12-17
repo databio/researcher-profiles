@@ -46,7 +46,13 @@ def connect_vec(db_path: str | Path, *, create_parents: bool = False) -> sqlite3
 
 
 def ensure_schema(conn: sqlite3.Connection, dim: int) -> None:
-    """Create ``index_meta`` / ``chunks`` / ``chunk_vec`` if absent."""
+    """Create ``index_meta`` / ``chunks`` / ``chunk_vec`` if absent, in one transaction.
+
+    Outside a transaction each CREATE commits, and syncs the file, on its
+    own. One transaction syncs once, and a crash never leaves half a schema.
+    """
+    if not conn.in_transaction:
+        conn.execute("BEGIN")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS index_meta (

@@ -87,6 +87,24 @@ def _watch(engine: Any) -> None:
     event.listen(engine, "checkin", checkin)
 
 
+class _UnitSession(Session):
+    """A unit's shared session; ``info["rp_unit"]`` is its :class:`UnitOfWork`.
+
+    The unit hears when the session's transaction starts and ends through
+    listeners set once on this class (below), not on each new session.
+    """
+
+
+@event.listens_for(_UnitSession, "after_begin")
+def _unit_began(session, transaction, connection) -> None:
+    session.info["rp_unit"]._on_begin(session, transaction, connection)
+
+
+@event.listens_for(_UnitSession, "after_transaction_end")
+def _unit_ended(session, transaction) -> None:
+    session.info["rp_unit"]._on_end(session, transaction)
+
+
 class UnitOfWork:
     """A lazily opened session that calls on one engine share, one at a time.
 
@@ -137,9 +155,7 @@ class UnitOfWork:
             except BaseException:
                 self._lock.release()
                 raise
-            s = self._session = Session(bind=self._connection)
-            event.listen(s, "after_begin", self._on_begin)
-            event.listen(s, "after_transaction_end", self._on_end)
+            s = self._session = _UnitSession(bind=self._connection, info={"rp_unit": self})
         s.expire_on_commit = expire_on_commit
         return s
 

@@ -26,7 +26,7 @@ from ...schema import (
     PapersDocument,
     ProfileDocument,
 )
-from ...schema.jsonld import canonical_dumps
+from ...schema.jsonld import canonicalize
 from ..db import (
     DEFAULT_MANIFEST_SLOT,
     ArtifactRow,
@@ -251,7 +251,9 @@ class SqlArtifactStorage(ArtifactStorage):
         1. The incoming manifest is applied onto the artifact rows.
         2. ``hasPart`` / ``subjectOf`` are regenerated from the rows, so the
            document and the rows cannot disagree.
-        3. The result is written through :meth:`ProfileRow.from_document`.
+        3. The result is written onto the row through
+           :meth:`ProfileRow.content_from_document`; :meth:`refresh_derived`
+           then sets ``content_hash``.
 
         ``data`` arrives already stamped, canonicalized and re-validated.
         """
@@ -283,16 +285,17 @@ class SqlArtifactStorage(ArtifactStorage):
         payload["subjectOf"] = [
             r.to_part().model_dump(mode="json") for r in ordered if r.manifest_slot == "subjectOf"
         ]
-        payload = json.loads(canonical_dumps(payload))
+        # Canonical key order, as a JSON round trip of canonical_dumps would give.
+        payload = canonicalize(payload)
         meta = ProfileDocument.model_validate(payload)
 
-        fresh = ProfileRow.from_document(
-            meta, slug=row.slug, document=payload, soul=self._row_text(s, rows.get(SOUL_URL)) or ""
-        )
+        # No content_hash here: :meth:`refresh_derived`, which every write
+        # unit runs before its hooks, computes it from the row and the SOUL.
+        fresh = ProfileRow.content_from_document(meta, slug=row.slug, document=payload, soul=None)
         # Not flushed here: :meth:`refresh_derived` writes the row once, with
         # everything derived from it. Reads in the unit see it already (the
         # unit holds this object), and any query before then flushes it.
-        row.take_content(fresh)
+        row.take_values(fresh)
         s.add(row)
 
     def _manifest_rows(self, s: Session) -> tuple[list[ArtifactRef], list[ArtifactRef]]:

@@ -69,7 +69,7 @@ import inspect
 import json
 import secrets
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Iterator, Optional
 
 from sqlalchemy import DateTime, ForeignKey, Integer, LargeBinary, UniqueConstraint, false
 from sqlmodel import JSON, Column, Field, SQLModel
@@ -322,19 +322,36 @@ class ProfileRow(SQLModel, table=True):
         here, so no SQL write path can store one; ``content_hash`` covers the
         stripped payload.
         """
+        return cls(**cls.content_from_document(meta, slug=slug, document=document, soul=soul))
+
+    @staticmethod
+    def content_from_document(
+        meta: "ProfileDocument",
+        *,
+        slug: str,
+        document: Optional[dict] = None,
+        soul: Optional[str] = "",
+    ) -> dict[str, Any]:
+        """The columns :meth:`from_document` sets, as a dict (same arguments).
+
+        ``soul=None`` leaves ``content_hash`` out, for a caller that sets it
+        later in the same write (``SqlArtifactStorage.refresh_derived``).
+        """
         payload = _persistable_document(
             document
             if document is not None
             else json.loads(canonical_dumps(meta.model_dump(mode="json"))),
             slug,
         )
-        return cls(
+        out = dict(
             document=payload,
-            content_hash=content_hash_for(payload, soul),
             **_scalar_projection(meta),
             **_json_projection(meta),
             **_career_stage_projection(meta),
         )
+        if soul is not None:
+            out["content_hash"] = content_hash_for(payload, soul)
+        return out
 
     def take_content(self, fresh: "ProfileRow") -> None:
         """Copy every column of ``fresh`` onto this row except
@@ -342,6 +359,20 @@ class ProfileRow(SQLModel, table=True):
         for name in type(self).model_fields:
             if name not in IDENTITY_COLUMNS and name not in LIST_COLUMNS:
                 setattr(self, name, getattr(fresh, name))
+
+    def take_values(self, values: dict[str, Any]) -> None:
+        """:meth:`take_content` from :meth:`content_from_document`'s dict.
+
+        Builds no throwaway row. A column the dict lacks gets its default, as
+        a new row would: a fresh ``content_token``.
+        """
+        for name, info in type(self).model_fields.items():
+            if name in IDENTITY_COLUMNS or name in LIST_COLUMNS:
+                continue
+            if name in values:
+                setattr(self, name, values[name])
+            else:
+                setattr(self, name, info.get_default(call_default_factory=True))
 
 
 def _scalar_projection(meta: "ProfileDocument") -> dict:
@@ -672,15 +703,21 @@ class ArtifactRow(SQLModel, table=True):
         The document's manifest is then regenerated from the rows, so the two
         cannot disagree.
         """
-        self.name = part.name
-        self.role = part.role
-        self.encoding_format = part.encoding_format
-        self.type_ = part.type_
-        self.paper_id = part.paper_id
-        self.visibility = str(part.visibility)
-        self.derived_from = list(part.derived_from or [])
-        self.sha256 = part.sha256
-        self.size_bytes = part.bytes
+        # Only the fields that differ: a row left untouched stays clean, so
+        # the flush after has nothing to compare for it.
+        for name, value in (
+            ("name", part.name),
+            ("role", part.role),
+            ("encoding_format", part.encoding_format),
+            ("type_", part.type_),
+            ("paper_id", part.paper_id),
+            ("visibility", str(part.visibility)),
+            ("derived_from", list(part.derived_from or [])),
+            ("sha256", part.sha256),
+            ("size_bytes", part.bytes),
+        ):
+            if getattr(self, name) != value:
+                setattr(self, name, value)
 
 
 class ChunkVectorRow(SQLModel, table=True):
