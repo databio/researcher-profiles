@@ -14,10 +14,12 @@ from pydantic import ValidationError
 from ..errors import ProfileError, ProfileLoadError
 from ..privacy import ViewerTier, derivation_errors, profile_visible, tier_allows
 from ..profile import ResearcherProfile
+from ..profile.folder import ProfileFolder
+from ..schema import PROFILE_DOCUMENT, ProfilePath
 from ..schema.jsonld import canonical_dumps
 from ..utils.clock import now_iso
 from ..utils.paths import cache_dir
-from ._export import PROFILE_DOCUMENT, ExportPlan, plan_profile_export
+from ._export import ExportPlan, plan_profile_export
 from ._render import render_page
 from ._site import SiteResult, _build_into, _missing_ancestors, _SiteStage, profile_dirs
 
@@ -151,7 +153,7 @@ def _stage_embeddings(
         written: list[str] = []
         for f in sorted(Path(tmp).iterdir()):
             rel = f"embeddings/{f.name}"
-            stage.copy(f"{base}/{rel}", f)
+            stage.write(f"{base}/{rel}", f.read_bytes())
             written.append(rel)
         return written
 
@@ -234,7 +236,7 @@ def publish_collection(
     plans: dict[str, ExportPlan] = {}
     for entry, prof in visible:
         try:
-            plans[prof.slug] = plan_profile_export(entry, viewer)
+            plans[prof.slug] = plan_profile_export(ProfileFolder(entry), viewer)
         except ValidationError as e:
             failed.append(f"{entry.name}: {e}")
     if failed:
@@ -307,6 +309,7 @@ def _stage_all(
     centroids: dict[str, tuple[str, Any, dict | None]] = {}
     for entry, prof in visible:
         plan = plans[prof.slug]
+        folder = ProfileFolder(entry)
         base = f"profiles/{prof.slug}"
         export = ProfileExport(slug=prof.slug, withheld=dict(plan.withheld))
 
@@ -330,7 +333,7 @@ def _stage_all(
                 continue
             if embeddings is not None and rel.startswith("embeddings/"):
                 continue
-            stage.copy(f"{base}/{rel}", entry / rel)
+            stage.write(f"{base}/{rel}", folder.read(rel) or b"")
             export.files.append(rel)
         export.files.extend(embeddings or [])
 
@@ -382,36 +385,30 @@ def _marker(viewer: ViewerTier, timestamp: str, slugs: list[str], files: set[str
     )
 
 
-def _stale(out: Path, previous: dict[str, Any] | None, written: set[str]) -> list[str]:
+def _stale(out: Path, previous: dict[str, Any] | None, written: set[str]) -> list[ProfilePath]:
     """The files the previous export wrote that this one does not.
 
     Only paths the previous marker lists are candidates.
     """
     if not previous:
         return []
-    stale: list[str] = []
-    for rel in previous.get("files") or []:
-        if rel in written or rel == MARKER:
-            continue
-        path = (out / rel).resolve()
-        if path.is_relative_to(out) and path.is_file():
-            stale.append(rel)
-    return sorted(stale)
+    folder = ProfileFolder(out)
+    listed = {ProfilePath.parse(rel) for rel in previous.get("files") or []} - {None}
+    return sorted(
+        path
+        for path in listed
+        if path not in written and path != MARKER and folder.stat(path) is not None
+    )
 
 
-def _remove_stale(out: Path, previous: dict[str, Any] | None, written: set[str]) -> list[str]:
+def _remove_stale(
+    out: Path, previous: dict[str, Any] | None, written: set[str]
+) -> list[ProfilePath]:
     """Delete :func:`_stale` files, and the directories they leave empty."""
     removed = _stale(out, previous, written)
-    for rel in removed:
-        path = (out / rel).resolve()
-        path.unlink()
-        parent = path.parent
-        while parent != out:
-            try:
-                parent.rmdir()
-            except OSError:
-                break
-            parent = parent.parent
+    folder = ProfileFolder(out)
+    for path in removed:
+        folder.delete(path, prune=True)
     return removed
 
 

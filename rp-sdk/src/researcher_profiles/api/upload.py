@@ -2,10 +2,13 @@
 
 A profile travels as a gzipped tarball with ``profile.jsonld`` at the tar
 root. Committing the staged directory belongs to the store
-(:meth:`researcher_profiles.store.ProfileStore.commit_directory`). No FastAPI
+(:meth:`researcher_profiles.store.ProfileStore.commit_folder`). No FastAPI
 here, so the install client reuses these helpers.
 """
 
+import errno
+import gzip
+import hashlib
 import io
 import logging
 import os
@@ -13,25 +16,37 @@ import shutil
 import tarfile
 import tempfile
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+import zlib
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, get_args
+from typing import Literal, get_args
 
-import pydantic
-
-from ..errors import ProfileError
 from ..privacy import ViewerTier
+from ..profile.folder import ProfileFolder
+from ..schema import (
+    FLAT_INDEX_URL,
+    NOT_INTERESTED_PAPERS_URL,
+    PRIVATE_DOCUMENTS_URL,
+    PROFILE_DOCUMENT,
+    SEED_PAPERS_URL,
+    ArtifactRef,
+    ProfileDocument,
+    ProfilePath,
+)
+from ..schema.jsonld import canonical_dumps
 
 # ``SLUG_RE`` is the directory-name grammar, not an identity check. Never
 # match a ``rid`` against it; it forbids the uppercase ``X`` ORCID check digit.
-from ..store import IngestResult, ProfileStore, UploadError  # noqa: F401  (re-exported)
+from ..store import (  # noqa: F401  (re-exported)
+    IngestResult,
+    ProfileStore,
+    UploadError,
+    load_staged,
+)
 from ..utils.paths import CACHE_DIRNAME, LEGACY_CACHE_DIRNAME
 from ..utils.slug import SLUG_RE  # noqa: F401  (re-exported)
-
-if TYPE_CHECKING:  # pragma: no cover
-    from ..schema import ArtifactRef
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +55,14 @@ logger = logging.getLogger(__name__)
 #: non-text content (scraped HTML, binaries, images).
 DEFAULT_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
+#: What an archive may unpack to, whatever size it was sent at. The largest real
+#: profile is about 40 MB in 700 files. One file is capped by
+#: :data:`~researcher_profiles.profile.folder.MAX_FILE_BYTES`.
+MAX_UNPACKED_BYTES = 4 * DEFAULT_MAX_UPLOAD_BYTES
+MAX_MEMBERS = 20_000
+#: How deep a file may sit. The format uses three levels.
+MAX_DEPTH = 8
+
 #: Profile-relative directory holding downloaded paper fulltext. Excluded from
 #: served archives unless the server opts in: the extracted paper text is a
 #: derived copy of third-party copyrighted works, so a public registry must not
@@ -47,14 +70,11 @@ DEFAULT_MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 FULLTEXT_SUBDIR = ("sources", "papers")
 
 #: Whitelist of documented top-level profile members (see
-#: ``docs/rp-sdk/profile-format.md``). Anything else on disk never ships.
+#: ``docs/rp-sdk/profile-format.md``). Anything else on disk never ships. Nor
+#: does ``.cache/``: each machine builds its own.
 PROFILE_TOP_LEVEL = frozenset(
-    {"profile.jsonld", "SKILL.md", "index.html", "personality", "sources", CACHE_DIRNAME}
+    {"profile.jsonld", "SKILL.md", "index.html", "personality", "sources", "embeddings"}
 )
-
-#: Members under ``.cache/`` that ship. The other caches are regenerable and
-#: stay local.
-CACHE_MEMBERS = frozenset({"embeddings.sqlite"})
 
 #: Whitelist of documented ``sources/`` members.
 SOURCES_MEMBERS = frozenset(
@@ -63,6 +83,8 @@ SOURCES_MEMBERS = frozenset(
         "grants.jsonld",
         "trials.jsonld",
         "seed_papers.jsonld",
+        "not_interested_papers.jsonld",
+        "private_documents.jsonld",
         "citations.json",
         "papers",
         "summaries",
@@ -72,14 +94,12 @@ SOURCES_MEMBERS = frozenset(
 )
 
 
-#: The profile document. Always ships: the server loads the staged directory
-#: through it, so an archive without it is not a profile.
-PROFILE_DOCUMENT = "profile.jsonld"
-
 #: Why a file on disk did not enter the archive, in report order.
 #: ``fulltext`` is policy (``include_fulltext=False``), ``legacy_cache`` is a
-#: ``cache/`` directory, and ``not_in_spec`` is everything the whitelists reject.
-DROP_REASONS = ("fulltext", "legacy_cache", "not_in_spec")
+#: ``cache/`` directory, ``local_cache`` is what ``.cache/`` holds, ``bad_name`` is
+#: a file whose name no manifest could list, and ``not_in_spec`` is everything
+#: the whitelists reject.
+DROP_REASONS = ("fulltext", "legacy_cache", "local_cache", "bad_name", "not_in_spec")
 
 
 @dataclass(frozen=True)
@@ -93,90 +113,93 @@ class ProfileArchive:
     """
 
     data: bytes
-    members: frozenset[str]
+    members: frozenset[ProfilePath]
     dropped: dict[str, list[str]]
 
 
-def _drop_reason(rel: str, *, include_fulltext: bool) -> str | None:
-    """Why the profile-relative path ``rel`` does not ship, or None if it does.
-
-    Prefix-based, so it answers for a directory as well as a file.
-    """
-    parts = Path(rel).parts
-    if parts[0] == LEGACY_CACHE_DIRNAME:
+def _drop_reason(path: ProfilePath, *, include_fulltext: bool) -> str | None:
+    """Why one file does not ship, or None if it does."""
+    top, *below = path.segments
+    if top == LEGACY_CACHE_DIRNAME:
         return "legacy_cache"
-    # Dotfiles never ship, except the top-level ``.cache/`` itself.
-    if any(p.startswith(".") for p in parts[1:]) or (
-        parts[0].startswith(".") and parts[0] != CACHE_DIRNAME
-    ):
+    if top == CACHE_DIRNAME:
+        return "local_cache"
+    if top not in PROFILE_TOP_LEVEL or any(p.startswith(".") for p in below):
         return "not_in_spec"
-    if parts[0] not in PROFILE_TOP_LEVEL:
-        return "not_in_spec"
-    if parts[0] == "sources" and len(parts) >= 2:
-        if parts[1] not in SOURCES_MEMBERS:
+    if top == "sources" and below:
+        if below[0] not in SOURCES_MEMBERS:
             return "not_in_spec"
-        if not include_fulltext and parts[1] == FULLTEXT_SUBDIR[1]:
+        if not include_fulltext and _is_fulltext(path):
             return "fulltext"
-    if parts[0] == CACHE_DIRNAME and len(parts) >= 2 and parts[1] not in CACHE_MEMBERS:
-        return "not_in_spec"
     return None
 
 
-def _walk_members(src: Path, *, include_fulltext: bool) -> tuple[list[str], dict[str, list[str]]]:
-    """Split a profile directory into ``(members, dropped)``.
+def _walk_members(
+    folder: ProfileFolder, *, include_fulltext: bool
+) -> tuple[list[ProfilePath], dict[str, list[str]]]:
+    """Split a profile folder into ``(members, dropped)``.
 
-    A top-level directory that is not a profile member is reported as itself
-    and not descended into, so a ``.git/`` does not flood the report.
+    A top-level directory that is not a profile member is reported as itself,
+    so a ``.git/`` does not flood the report.
     """
-    members: list[str] = []
+    members: list[ProfilePath] = []
     dropped: dict[str, list[str]] = {}
-    for child in sorted(src.iterdir()):
-        if child.is_dir():
-            if child.name not in PROFILE_TOP_LEVEL and child.name != LEGACY_CACHE_DIRNAME:
-                dropped.setdefault("not_in_spec", []).append(f"{child.name}/")
-                continue
-            files = [f for f in sorted(child.rglob("*")) if f.is_file()]
-        elif child.is_file():
-            files = [child]
-        else:
+    for path in folder.files():
+        reason = _drop_reason(path, include_fulltext=include_fulltext)
+        if reason is None:
+            members.append(path)
             continue
-        for f in files:
-            rel = f.relative_to(src).as_posix()
-            reason = _drop_reason(rel, include_fulltext=include_fulltext)
-            if reason is None:
-                members.append(rel)
-            else:
-                dropped.setdefault(reason, []).append(rel)
+        top, *below = path.segments
+        stranger = below and reason == "not_in_spec" and top not in PROFILE_TOP_LEVEL
+        name = f"{top}/" if stranger else str(path)
+        if name not in (names := dropped.setdefault(reason, [])):
+            names.append(name)
+    if bad := [n for n in folder.unnamable() if n.split("/")[0] in PROFILE_TOP_LEVEL]:
+        dropped["bad_name"] = bad
     return members, dropped
 
 
-def _only_members(src: Path, only: Sequence[str], *, include_fulltext: bool) -> list[str]:
+def _only_members(
+    folder: ProfileFolder, only: Sequence[str], *, include_fulltext: bool
+) -> list[ProfilePath]:
     """The members of an ``only=`` archive: the document plus the named files.
 
     A named path that does not exist or is not a pushable member raises rather
     than being silently dropped.
     """
+    held = folder.files()
     members = [PROFILE_DOCUMENT]
-    for name in only:
-        rel = Path(name).as_posix()
-        if rel == PROFILE_DOCUMENT:
-            continue
-        if not (src / rel).is_file():
-            raise ValueError(f"not a file in the profile: {name!r}")
-        reason = _drop_reason(rel, include_fulltext=include_fulltext)
+    for path in _named(only):
+        if path not in held:
+            raise ValueError(f"not a file in the profile: {str(path)!r}")
+        reason = _drop_reason(path, include_fulltext=include_fulltext)
         if reason == "fulltext":
-            raise ValueError(f"{name!r} is extracted fulltext: pass include_fulltext to send it")
+            raise ValueError(
+                f"{str(path)!r} is extracted fulltext: pass include_fulltext to send it"
+            )
         if reason is not None:
-            raise ValueError(f"{name!r} is not a profile member ({reason})")
-        members.append(rel)
-    return list(dict.fromkeys(members))
+            raise ValueError(f"{str(path)!r} is not a profile member ({reason})")
+        members.append(path)
+    return members
 
 
-def _normalize(ti: tarfile.TarInfo) -> tarfile.TarInfo:
-    """Zero the ownership so archives are reproducible across machines."""
-    ti.uid = ti.gid = 0
-    ti.uname = ti.gname = ""
-    return ti
+def _named(only: Sequence[str]) -> list[ProfilePath]:
+    """The files an ``only=`` names, each once, the document aside."""
+    out: dict[ProfilePath, None] = {}
+    for name in only:
+        path = ProfilePath.parse(Path(name).as_posix())
+        if path is None:
+            raise ValueError(f"not a file in the profile: {name!r}")
+        if path != PROFILE_DOCUMENT:
+            out[path] = None
+    return list(out)
+
+
+def _add(tf: tarfile.TarFile, path: ProfilePath, data: bytes) -> None:
+    """Pack one file: its name and bytes, and not its owner, times or mode."""
+    info = tarfile.TarInfo(path)
+    info.size = len(data)
+    tf.addfile(info, io.BytesIO(data))
 
 
 def _remote_entry(raw: dict) -> "ArtifactRef":
@@ -191,8 +214,8 @@ def _remote_entry(raw: dict) -> "ArtifactRef":
 
 
 def _project_only_manifest(
-    src: Path, only: Sequence[str], remote_manifest: dict[str, dict]
-) -> tuple[list["ArtifactRef"], list["ArtifactRef"]]:
+    folder: ProfileFolder, only: Sequence[ProfilePath], remote_manifest: dict[str, dict]
+) -> tuple[list[ArtifactRef], list[ArtifactRef]]:
     """``(hasPart, subjectOf)`` for an ``only=`` push: the server's index, refreshed.
 
     ``only=`` means "send these files and change nothing else". The document's
@@ -203,33 +226,30 @@ def _project_only_manifest(
     manifest, or from a freshly built entry when the local manifest has not
     caught up either.
     """
-    import hashlib
-
-    from ..schema import ProfileDocument
     from ..schema.manifest import SUBJECT_ROLES, build_manifest
 
-    doc = ProfileDocument.model_validate_json((src / PROFILE_DOCUMENT).read_bytes())
+    doc = ProfileDocument.model_validate_json(folder.read(PROFILE_DOCUMENT) or b"")
     local = {p.content_url: p for p in (*doc.has_part, *doc.subject_of)}
-    entries = {url: _remote_entry(raw) for url, raw in remote_manifest.items()}
+    remote = [_remote_entry(raw) for raw in remote_manifest.values()]
+    entries = {e.content_url: e for e in remote}
 
-    named = sorted({Path(n).as_posix() for n in only} - {PROFILE_DOCUMENT})
-    generated: dict[str, ArtifactRef] | None = None
-    for rel in named:
-        entry = entries.get(rel) or local.get(rel)
+    generated: dict[ProfilePath, ArtifactRef] | None = None
+    for path in sorted(only):
+        entry = entries.get(path) or local.get(path)
         if entry is None:
             if generated is None:
-                parts, subjects = build_manifest(src)
+                parts, subjects = build_manifest(folder.root)
                 generated = {p.content_url: p for p in (*parts, *subjects)}
-            entry = generated.get(rel)
+            entry = generated.get(path)
         if entry is None:
             # Nothing anywhere describes this file. It still ships (the caller
             # named it), it simply gets no manifest entry from here.
             continue
-        data = (src / rel).read_bytes()
+        data = folder.read(path) or b""
         refreshed = entry.model_copy(deep=True)
         refreshed.bytes = len(data)
         refreshed.sha256 = hashlib.sha256(data).hexdigest()
-        entries[rel] = refreshed
+        entries[path] = refreshed
 
     has_part: list[ArtifactRef] = []
     subject_of: list[ArtifactRef] = []
@@ -256,7 +276,7 @@ def build_profile_archive(
     It defaults to exclude because every archive that leaves this machine
     goes through here, so saying nothing must be the safe choice.
 
-    ``only`` narrows the archive to :data:`PROFILE_DOCUMENT` plus the named
+    ``only`` narrows the archive to ``profile.jsonld`` plus the named
     profile-relative paths. The document is not optional: the server loads the
     staged directory through it. Nothing is dropped in this mode -- a named
     path either ships or raises ``ValueError``.
@@ -267,37 +287,32 @@ def build_profile_archive(
     off disk, so a stale local manifest cannot shrink the server's index.
     Inline sections still come from the local document.
     """
-    src = Path(profile_dir).expanduser().resolve()
-    if not (src / PROFILE_DOCUMENT).is_file():
-        raise FileNotFoundError(f"not a profile directory (no {PROFILE_DOCUMENT}): {src}")
+    folder = ProfileFolder(Path(profile_dir).expanduser().resolve())
+    document = folder.read(PROFILE_DOCUMENT)
+    if document is None:
+        raise FileNotFoundError(f"not a profile directory (no {PROFILE_DOCUMENT}): {folder.root}")
 
     if only is None:
-        members, dropped = _walk_members(src, include_fulltext=include_fulltext)
+        members, dropped = _walk_members(folder, include_fulltext=include_fulltext)
     else:
-        members, dropped = _only_members(src, only, include_fulltext=include_fulltext), {}
+        members, dropped = _only_members(folder, only, include_fulltext=include_fulltext), {}
 
-    document: bytes | None = None
     if only is not None and only_manifest_from_remote is not None:
-        from ..schema import ProfileDocument
-        from ..schema.jsonld import canonical_dumps
-
-        doc = ProfileDocument.model_validate_json((src / PROFILE_DOCUMENT).read_bytes())
-        doc.has_part, doc.subject_of = _project_only_manifest(src, only, only_manifest_from_remote)
+        doc = ProfileDocument.model_validate_json(document)
+        doc.has_part, doc.subject_of = _project_only_manifest(
+            folder, members[1:], only_manifest_from_remote
+        )
         document = canonical_dumps(doc.model_dump(mode="json")).encode("utf-8")
 
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
-        for rel in members:
-            if rel == PROFILE_DOCUMENT and document is not None:
-                info = tarfile.TarInfo(PROFILE_DOCUMENT)
-                info.size = len(document)
-                tf.addfile(_normalize(info), io.BytesIO(document))
-                continue
-            tf.add(src / rel, arcname=rel, filter=_normalize)
+        for path in members:
+            data = document if path == PROFILE_DOCUMENT else folder.read(path)
+            _add(tf, path, data or b"")
     return ProfileArchive(data=buf.getvalue(), members=frozenset(members), dropped=dropped)
 
 
-def build_viewer_archive(profile_dir: str | os.PathLike, *, viewer: ViewerTier) -> bytes:
+def build_viewer_archive(folder: ProfileFolder, *, viewer: ViewerTier) -> bytes:
     """Tar+gzip only what a viewer entitled to ``viewer`` may see.
 
     The egress archive an HTTP caller can reach. What ships is decided by
@@ -305,57 +320,35 @@ def build_viewer_archive(profile_dir: str | os.PathLike, *, viewer: ViewerTier) 
     same projection ``rp publish`` writes, so the two cannot drift. The
     whole-profile gate is the caller's job.
     """
-    from ..publish._export import PROFILE_DOCUMENT, plan_profile_export
+    from ..publish._export import plan_profile_export
 
-    src = Path(profile_dir).expanduser().resolve()
-    plan = plan_profile_export(src, viewer)
-
+    plan = plan_profile_export(folder, viewer)
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
-        info = tarfile.TarInfo(PROFILE_DOCUMENT)
-        info.size = len(plan.document)
-        tf.addfile(info, io.BytesIO(plan.document))
-        for rel in plan.files:
-            tf.add(src / rel, arcname=rel, filter=_normalize)
+        _add(tf, PROFILE_DOCUMENT, plan.document)
+        for path in plan.files:
+            _add(tf, path, folder.read(path) or b"")
     return buf.getvalue()
 
 
-def _member_is_unsafe(member: tarfile.TarInfo) -> str | None:
-    """Return a rejection reason for a tar member, or None if it is safe.
-
-    Only regular files and directories are allowed; symlinks, hardlinks,
-    devices, and any path escaping the extraction root are rejected.
-    """
-    name = member.name
-    if member.issym() or member.islnk():
-        return f"link member not allowed: {name!r}"
-    if not (member.isfile() or member.isdir()):
-        return f"special member not allowed: {name!r}"
-    if name.startswith("/") or name.startswith("\\"):
-        return f"absolute path not allowed: {name!r}"
-    parts = Path(name).parts
-    if ".." in parts:
-        return f"path traversal not allowed: {name!r}"
-    if os.path.isabs(name):
-        return f"absolute path not allowed: {name!r}"
-    return None
-
-
-def _is_fulltext_member(name: str) -> bool:
-    """True if a tar member path lands inside ``sources/papers/``."""
-    parts = tuple(p for p in Path(name).parts if p not in (".", ""))
-    return parts[: len(FULLTEXT_SUBDIR)] == FULLTEXT_SUBDIR
+def _is_fulltext(path: ProfilePath) -> bool:
+    """Whether a file sits inside ``sources/papers/``."""
+    return path.segments[: len(FULLTEXT_SUBDIR)] == FULLTEXT_SUBDIR
 
 
 #: Path predicates for artifact classes a push may legitimately omit. When the
 #: archive carries none of a class and the live profile has some, ingest keeps
 #: the live copies. Deleting them takes an explicit prune.
-WITHHELD_CLASSES: dict[str, Callable[[str], bool]] = {
-    "fulltext": _is_fulltext_member,
-    "index": lambda name: Path(name).parts[:2] == (CACHE_DIRNAME, "embeddings.sqlite"),
+WITHHELD_CLASSES: dict[str, Callable[[ProfilePath], bool]] = {
+    "fulltext": _is_fulltext,
+    "index": lambda path: path.segments[0] == FLAT_INDEX_URL.segments[0],
     # Owner-curated interest seed papers. A rebuild never carries them, so a
     # replace-mode push from a build must not wipe them.
-    "seed_papers": lambda name: name == "sources/seed_papers.jsonld",
+    "seed_papers": lambda path: path == SEED_PAPERS_URL,
+    # What the owner turned down, kept for the same reason.
+    "not_interested_papers": lambda path: path == NOT_INTERESTED_PAPERS_URL,
+    # Summaries of the owner's unpublished documents, which a build never sees.
+    "private_documents": lambda path: path == PRIVATE_DOCUMENTS_URL,
 }
 
 #: What an ingest does with a live file the archive does not carry:
@@ -377,65 +370,120 @@ PUSH_MODES = get_args(PushMode)
 OTHER_CLASS = "other"
 
 
-def extract_profile_archive(
-    data: bytes, staging_dir: Path, *, include_fulltext: bool = True
-) -> set[str]:
-    """Validate ``data`` as a profile tarball and extract it into ``staging_dir``.
+class _Member(tarfile.TarInfo):
+    """A tar header, refused as it is parsed unless it is a plain file or a folder.
 
-    Raises :class:`UploadError` on a malformed archive, unsafe members, or a
-    missing root ``profile.jsonld``. Returns the profile-relative names of
-    every regular file the archive carried, before the fulltext filter below:
-    what the sender chose to send, not what landed.
-
-    ``include_fulltext`` controls whether ``sources/papers/`` members are
-    written out. It defaults to ``True`` for faithful extraction (the install
-    client); the ingest path always passes the server's ``accept_fulltext``,
-    so a client cannot land fulltext on a registry by sending it anyway.
+    ``tarfile`` reads an extended header (a long name, pax records, a sparse
+    map) into memory before it hands a member over, at whatever size it claims.
     """
+
+    _PLAIN = frozenset({tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE})
+    _EXTENDED = frozenset({tarfile.GNUTYPE_LONGNAME, tarfile.XHDTYPE, tarfile.XGLTYPE})
+    _MAX_EXTENDED_BYTES = 64 * 1024
+
+    @classmethod
+    def frombuf(cls, buf, encoding, errors):
+        member = super().frombuf(buf, encoding, errors)
+        if member.type in cls._EXTENDED:
+            if member.size > cls._MAX_EXTENDED_BYTES:
+                raise UploadError("the archive holds an oversized header")
+        elif member.type not in cls._PLAIN:
+            raise UploadError(f"only plain files are allowed: {member.name[:200]!r}")
+        return member
+
+    def _proc_gnusparse_10(self, next, pax_headers, tarfile):  # noqa: A002, ARG002
+        raise UploadError(f"only plain files are allowed: {next.name[:200]!r}")
+
+
+class _Unpacked(gzip.GzipFile):
+    """A gzipped tar, decompressed as it is read, up to a fixed total."""
+
+    #: The files, and the tar's own headers and padding around them.
+    left = MAX_UNPACKED_BYTES + MAX_MEMBERS * 2048
+
+    def read(self, size: int | None = -1) -> bytes:
+        out = super().read(size)
+        self.left -= len(out)
+        if self.left < 0:
+            raise UploadError("the archive is too large when unpacked")
+        return out
+
+
+def unpack_archive(
+    data: bytes, folder: ProfileFolder, *, include_fulltext: bool = True
+) -> set[ProfilePath]:
+    """Write a gzipped profile tarball's files into ``folder``; returns every path it named.
+
+    Raises :class:`UploadError` for the whole archive when a member is not a
+    plain file, a name is not a :class:`~researcher_profiles.schema.ProfilePath`
+    or comes twice, there are too many files or bytes, or ``profile.jsonld`` is
+    not at the root.
+
+    Two classes are counted as sent and not written: everything under
+    ``.cache/``, since a reader builds its own index and opens no other, and,
+    without ``include_fulltext``, ``sources/papers/``. The ingest path passes
+    the server's ``accept_fulltext``, so a client cannot land full text on a
+    registry by sending it anyway.
+    """
+    sent: set[ProfilePath] = set()
+    total = 0
     try:
-        tf = tarfile.open(fileobj=io.BytesIO(data), mode="r:*")
-    except (tarfile.TarError, EOFError) as e:
-        raise UploadError(f"not a readable tar archive: {e}") from e
-    with tf:
-        members = tf.getmembers()
-        if not members:
-            raise UploadError("empty archive")
-        for m in members:
-            reason = _member_is_unsafe(m)
-            if reason:
-                raise UploadError(reason)
-        # ``Path`` collapses a leading ``./``; a character-wise strip would also
-        # eat the dot of ``.cache/``.
-        root_files = {Path(m.name).as_posix() for m in members if m.isfile()}
-        if "profile.jsonld" not in root_files:
-            raise UploadError(
-                "archive must contain profile.jsonld at its root "
-                "(tar the profile directory's contents, not the directory itself)"
-            )
-        if not include_fulltext:
-            members = [m for m in members if not _is_fulltext_member(m.name)]
-        staging_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            tf.extractall(path=staging_dir, members=members, filter="data")
-        except tarfile.TarError as e:
-            raise UploadError(f"archive extraction failed: {e}") from e
-        return root_files
+        body = _Unpacked(fileobj=io.BytesIO(data))
+        with tarfile.open(fileobj=body, mode="r|", tarinfo=_Member) as tf:
+            for n, member in enumerate(tf):
+                if n >= MAX_MEMBERS:
+                    raise UploadError(f"the archive holds more than {MAX_MEMBERS} entries")
+                if member.isdir():
+                    continue
+                path = ProfilePath.parse(member.name.removeprefix("./"))
+                if path is None or member.issparse() or len(path.segments) > MAX_DEPTH:
+                    raise UploadError(f"not a usable file name: {member.name[:200]!r}")
+                if path in sent:
+                    raise UploadError(f"the archive holds {path!r} twice")
+                sent.add(path)
+                total += member.size
+                if total > MAX_UNPACKED_BYTES:
+                    raise UploadError("the archive is too large when unpacked")
+                if path.segments[0] == CACHE_DIRNAME:
+                    continue
+                if not include_fulltext and _is_fulltext(path):
+                    continue
+                if member.size > folder.max_file_bytes:
+                    raise UploadError(f"{path} is larger than {folder.max_file_bytes} bytes")
+                folder.write(path, tf.extractfile(member).read())
+    except (tarfile.TarError, gzip.BadGzipFile, zlib.error, EOFError, RecursionError) as e:
+        raise UploadError(f"not a readable gzipped tar archive: {e}") from e
+    except OSError as e:
+        # Two names that cannot both be files, such as ``a`` and ``a/b``.
+        if e.errno not in _CLASHES:
+            raise
+        raise UploadError(f"the archive names one path as a file and a folder: {e}") from e
+    if not sent:
+        raise UploadError("empty archive")
+    if PROFILE_DOCUMENT not in sent:
+        raise UploadError(
+            "archive must contain profile.jsonld at its root "
+            "(tar the profile directory's contents, not the directory itself)"
+        )
+    return sent
+
+
+_CLASHES = frozenset({errno.ENOTDIR, errno.EISDIR, errno.EEXIST, errno.ENOTEMPTY})
 
 
 def ingest_archive(
-    store: "ProfileStore",
+    store: ProfileStore,
     slug: str,
     data: bytes,
     *,
     include_fulltext: bool = False,
-    build_missing_index: bool = False,
+    build_index: bool = False,
     gate: "Callable[[str], None] | None" = None,
     mode: PushMode = "replace",
 ) -> IngestResult:
     """Validate, stage, and commit an uploaded profile tarball into ``store``.
 
-    ``build_missing_index`` builds the vector index when the archive shipped
-    none.
+    ``build_index`` as in :meth:`ProfileStore.commit_folder`.
 
     ``gate`` is called with the staged profile's rid after extraction and
     before commit; whatever it raises aborts the ingest with nothing written.
@@ -444,49 +492,77 @@ def ingest_archive(
 
     Absence from the tarball is not automatically a deletion: :data:`PushMode`
     says what it means. Kept files are merged into staging before commit, so
-    the store still sees one complete directory.
+    the store still sees one complete folder.
     """
-    root = store.root
-    with _staging_dir(root, slug) as staging:
-        archive_names = extract_profile_archive(data, staging, include_fulltext=include_fulltext)
+    with staging_folder(slug, beside=store.root) as folder:
+        sent = unpack_archive(data, folder, include_fulltext=include_fulltext)
         if gate is not None:
-            gate(_staged_rid(staging))
-        kept_paths = _keep_omitted(store, slug, staging, archive_names, mode=mode)
-        kept_flat = {rel for paths in kept_paths.values() for rel in paths}
+            gate(_staged_rid(folder))
+        dropped = _not_landed(sent, folder)
+        kept = _keep_omitted(store, slug, folder, sent, mode=mode)
+        kept_flat = {path for paths in kept.values() for path in paths}
         spliced = (
-            _splice_kept_into_manifest(staging, _live_manifest(store, slug), kept_flat)
+            _splice_kept_into_manifest(folder, _live_manifest(store, slug), kept_flat)
             if kept_flat
             else 0
         )
-        if "seed_papers" in kept_paths:
-            _reindex_kept_seeds(staging)
-        result = store.commit_directory(slug, staging, build_missing_index=build_missing_index)
-        result.kept = {cls: len(paths) for cls, paths in kept_paths.items()}
+        _settle_interest_lists(folder, kept)
+        result = store.commit_folder(slug, folder, build_index=build_index)
+        result.kept = {cls: len(paths) for cls, paths in kept.items()}
+        result.dropped = dropped
         result.spliced = spliced
         result.mode = mode
         result.manifest_counts = _committed_manifest_counts(store, slug)
         return result
 
 
-def _reindex_kept_seeds(staging: Path) -> None:
-    """Fold kept seed papers into a staged index the archive shipped without them.
+def _settle_interest_lists(folder: ProfileFolder, kept: Collection[str]) -> None:
+    """Take a work that is on both interest lists off one of them.
 
-    Incremental: only the new ``seed_abstract`` chunks are embedded. With no
-    staged index this is left to ``build_missing_index``. Best effort: a
-    failure leaves the archive's index as sent.
+    ``kept`` names the :data:`WITHHELD_CLASSES` the server kept from the live
+    profile. A kept list wins over one the archive carried: the archive says
+    nothing about it, so its sender had not seen what the owner put there since.
+    When both came in the archive, the not-interested list wins.
     """
-    if not (staging / CACHE_DIRNAME / "embeddings.sqlite").is_file():
+    from ..profile.researcher_profile import _split_same_works
+
+    staged = load_staged(folder)
+    seeds, turned_down = staged.seed_papers, staged.not_interested_papers
+    if "seed_papers" in kept:
+        if "not_interested_papers" in kept:
+            return
+        rest, both = _split_same_works(turned_down, seeds)
+        path, save = NOT_INTERESTED_PAPERS_URL, staged.storage.save_not_interested_papers
+    else:
+        rest, both = _split_same_works(seeds, turned_down)
+        path, save = SEED_PAPERS_URL, staged.storage.save_seed_papers
+    if not both:
         return
-    try:
-        from ..embeddings import build_index
-
-        build_index(staging)
-    # Boundary: anything the embedding stack raises leaves the push as sent.
-    except Exception:  # noqa: BLE001
-        logger.warning("could not index kept seed papers in %s", staging, exc_info=True)
+    save(rest)
+    _restamp(folder, path)
+    logger.info("dropped %d entries of %s that the other interest list holds", len(both), path)
 
 
-def _live_manifest(store: "ProfileStore", slug: str) -> dict[str, tuple[str, "ArtifactRef"]]:
+def _restamp(folder: ProfileFolder, path: ProfilePath) -> None:
+    """Make the staged manifest entry for ``path`` describe the bytes now there."""
+    doc = load_staged(folder).metadata
+    data = folder.read(path) or b""
+    for part in (*doc.has_part, *doc.subject_of):
+        if part.content_url == path:
+            part.bytes, part.sha256 = len(data), hashlib.sha256(data).hexdigest()
+    folder.write(PROFILE_DOCUMENT, canonical_dumps(doc.model_dump(mode="json")).encode("utf-8"))
+
+
+def _not_landed(sent: set[ProfilePath], folder: ProfileFolder) -> dict[str, int]:
+    """How many sent files :func:`unpack_archive` left out, by drop reason."""
+    counts: dict[str, int] = {}
+    for path in sent - set(folder.files()):
+        reason = "fulltext" if _is_fulltext(path) else "local_cache"
+        counts[reason] = counts.get(reason, 0) + 1
+    return counts
+
+
+def _live_manifest(store: ProfileStore, slug: str) -> dict[ProfilePath, tuple[str, ArtifactRef]]:
     """``{contentUrl: (manifest_slot, entry)}`` for the profile the store holds.
 
     Empty when the store does not hold it yet.
@@ -502,9 +578,9 @@ def _live_manifest(store: "ProfileStore", slug: str) -> dict[str, tuple[str, "Ar
 
 
 def _splice_kept_into_manifest(
-    staging: Path,
-    live_manifest: dict[str, tuple[str, "ArtifactRef"]],
-    kept_paths: set[str],
+    folder: ProfileFolder,
+    live_manifest: Mapping[ProfilePath, tuple[str, ArtifactRef]],
+    kept: set[ProfilePath],
 ) -> int:
     """Add the live manifest entries for every kept file the staged manifest omits.
 
@@ -514,35 +590,25 @@ def _splice_kept_into_manifest(
     Returns how many entries were added; spliced entries follow the staged
     ones, sorted by ``contentUrl``.
     """
-    from ..schema import ProfileDocument
-    from ..schema.jsonld import canonical_dumps
-
-    doc_path = staging / PROFILE_DOCUMENT
-    try:
-        doc = ProfileDocument.model_validate_json(doc_path.read_bytes())
-    except (OSError, ValueError, pydantic.ValidationError) as e:
-        raise UploadError(f"staged profile failed to load: {e}") from e
-
-    staged_urls = {p.content_url for p in (*doc.has_part, *doc.subject_of)}
-    missing = sorted(rel for rel in kept_paths if rel not in staged_urls and rel in live_manifest)
+    doc = load_staged(folder).metadata
+    staged = {p.content_url for p in (*doc.has_part, *doc.subject_of)}
+    missing = sorted(p for p in kept if p not in staged and p in live_manifest)
     if not missing:
         return 0
 
-    has_part = list(doc.has_part)
-    subject_of = list(doc.subject_of)
-    for rel in missing:
-        slot, entry = live_manifest[rel]
-        (has_part if slot == "hasPart" else subject_of).append(entry)
-    doc.has_part = has_part
-    doc.subject_of = subject_of
+    parts = {"hasPart": list(doc.has_part), "subjectOf": list(doc.subject_of)}
+    for path in missing:
+        slot, entry = live_manifest[path]
+        parts[slot].append(entry)
+    doc.has_part, doc.subject_of = parts["hasPart"], parts["subjectOf"]
     # ``dateModified`` is left alone: the push stamps it through the normal
     # write path.
-    doc_path.write_text(canonical_dumps(doc.model_dump(mode="json")), encoding="utf-8")
-    logger.info("spliced %d kept manifest entry(ies) back into %s", len(missing), doc_path)
+    folder.write(PROFILE_DOCUMENT, canonical_dumps(doc.model_dump(mode="json")).encode("utf-8"))
+    logger.info("spliced %d kept manifest entry(ies) back into %s", len(missing), folder.root)
     return len(missing)
 
 
-def _committed_manifest_counts(store: "ProfileStore", slug: str) -> dict[str, int]:
+def _committed_manifest_counts(store: ProfileStore, slug: str) -> dict[str, int]:
     """``{role: count}`` over the manifest the store now holds, post-commit.
 
     Read back from the store, so it describes what was committed, not what
@@ -562,21 +628,21 @@ def _committed_manifest_counts(store: "ProfileStore", slug: str) -> dict[str, in
 
 
 def _keep_omitted(
-    store: "ProfileStore",
+    store: ProfileStore,
     slug: str,
-    staging: Path,
-    archive_names: set[str],
+    folder: ProfileFolder,
+    sent: set[ProfilePath],
     *,
     mode: PushMode,
-) -> dict[str, list[str]]:
-    """Copy the live files the archive omitted into ``staging``, per ``mode``.
+) -> dict[str, list[ProfilePath]]:
+    """Copy the live files the archive omitted into ``folder``, per ``mode``.
 
     Under ``replace`` a :data:`WITHHELD_CLASSES` class is kept only when the
     archive carried none of it: one member of a class makes the archive
     authoritative for the whole class. Under ``merge`` every live file the
     archive did not name is kept, counted under its class or
-    :data:`OTHER_CLASS`. Under ``prune`` nothing is. Returns
-    ``{class: [profile-relative paths kept]}``.
+    :data:`OTHER_CLASS`. Under ``prune`` nothing is. Nothing under ``.cache/``
+    ever is. Returns ``{class: [paths kept]}``.
 
     Fulltext kept this way is the server's own copy, already admitted under
     its ``accept_fulltext`` policy, so that gate does not apply here.
@@ -585,75 +651,58 @@ def _keep_omitted(
         return {}
 
     if mode == "merge":
-
-        def _class_of(rel: str) -> str | None:
-            if rel in archive_names:
-                return None
-            cls = next((c for c, match in WITHHELD_CLASSES.items() if match(rel)), None)
-            return cls or OTHER_CLASS
+        classes: dict[str, Callable[[ProfilePath], bool]] = {
+            **WITHHELD_CLASSES,
+            OTHER_CLASS: lambda path: path.segments[0] != CACHE_DIRNAME,
+        }
     else:
-        absent = {
+        classes = {
             cls: match
             for cls, match in WITHHELD_CLASSES.items()
-            if not any(match(name) for name in archive_names)
+            if not any(match(path) for path in sent)
         }
-        if not absent:
+        if not classes:
             return {}
 
-        def _class_of(rel: str) -> str | None:
-            return next((c for c, match in absent.items() if match(rel)), None)
-
+    kept: dict[str, list[ProfilePath]] = {}
     live_slug = store.resolve_slug(slug)
-    root = store.root
     with tempfile.TemporaryDirectory(prefix=f"rp-keep-{slug}-") as tmp:
+        # The folder form, not a lookup per manifest entry: no entry names the
+        # flat index's own files.
         live = (
-            root / live_slug if root is not None else store.export_directory(live_slug, Path(tmp))
+            ProfileFolder(store.root / live_slug)
+            if store.root is not None
+            else store.export_folder(live_slug, Path(tmp))
         )
-        kept: dict[str, list[str]] = {}
-        for item in sorted(live.rglob("*")):
-            if not item.is_file():
+        for path in live.files():
+            if path in sent:
                 continue
-            rel = item.relative_to(live).as_posix()
-            cls = _class_of(rel)
+            cls = next((c for c, match in classes.items() if match(path)), None)
             if cls is None:
                 continue
-            target = staging / rel
-            if target.exists():  # never overwrite what the archive carried
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(item, target)
-            kept.setdefault(cls, []).append(rel)
+            try:
+                folder.write(path, live.read(path) or b"")
+            except OSError as e:
+                raise UploadError(f"the archive puts something else at {path!r}") from e
+            kept.setdefault(cls, []).append(path)
     return kept
 
 
-def _staged_rid(staging: Path) -> str:
-    """The rid a staged directory's ``profile.jsonld`` declares.
-
-    Read the way ``commit_directory`` reads it, so the gate judges the rid
-    that gets written.
-    """
-    from ..profile import ResearcherProfile
-
-    try:
-        return ResearcherProfile.from_files(staging).rid
-    except (OSError, ValueError, ProfileError, pydantic.ValidationError) as e:
-        raise UploadError(f"staged profile failed to load: {e}") from e
+def _staged_rid(folder: ProfileFolder) -> str:
+    """The rid a staged folder declares, read the way ``commit_folder`` reads it."""
+    return load_staged(folder).metadata.rid
 
 
 @contextmanager
-def _staging_dir(root: "Path | None", slug: str) -> "Iterator[Path]":
-    """A transient directory to extract into, removed on the way out.
+def staging_folder(slug: str, *, beside: Path | None = None) -> Iterator[ProfileFolder]:
+    """An empty folder to receive a profile in, removed on the way out.
 
-    Beside the profiles root when there is one, since ``os.rename`` cannot
-    cross a filesystem.
+    ``beside`` is a profiles root to make it in, since ``os.rename`` cannot
+    cross a filesystem; otherwise it is made in temporary space.
     """
-    if root is not None:
-        staging = Path(root) / f".upload-{slug}-{uuid.uuid4().hex}"
-        try:
-            yield staging
-        finally:
-            if staging.exists():
-                shutil.rmtree(staging, ignore_errors=True)
-        return
-    with tempfile.TemporaryDirectory(prefix=f"rp-upload-{slug}-") as tmp:
-        yield Path(tmp) / slug
+    parent = beside or Path(tempfile.mkdtemp(prefix=f"rp-upload-{slug}-"))
+    folder = ProfileFolder(parent / f".upload-{slug}-{uuid.uuid4().hex}", create=True)
+    try:
+        yield folder
+    finally:
+        shutil.rmtree(folder.root if beside else parent, ignore_errors=True)

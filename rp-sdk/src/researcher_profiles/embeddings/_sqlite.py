@@ -42,6 +42,8 @@ def connect_vec(db_path: str | Path, *, create_parents: bool = False) -> sqlite3
     conn.enable_load_extension(True)
     sqlite_vec.load(conn)
     conn.enable_load_extension(False)
+    # A deleted chunk's text is overwritten, not left in the file's free pages.
+    conn.execute("PRAGMA secure_delete = ON")
     return conn
 
 

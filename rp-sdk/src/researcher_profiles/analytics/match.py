@@ -114,8 +114,9 @@ class MatchManager:
         OpenAlex topics are scored against them with
         :func:`~researcher_profiles.openalex.topic_score`, and ``topic_alpha``
         times that is added to its score. A candidate on a topic the query
-        declared -1 is dropped. The shared topics are reported in
-        ``evidence.matched_topics``.
+        declared -1 is dropped. An inferred or imported weight counts at
+        ``INFERRED_WEIGHT_FACTOR`` and never drops a candidate. The shared
+        topics are reported in ``evidence.matched_topics``.
 
         ``viewers`` maps the candidate profiles to the tier the caller may see
         of each (``{slug: tier}``), asked once per ranking with every
@@ -338,8 +339,7 @@ class MatchManager:
 
         Fetches wider until ``k`` visible hits are found or the index runs
         out, so hidden chunks never displace visible ones from the top ``k``.
-        Rank-only chunks (interest seed papers) are never evidence: they are
-        not the researcher's own work.
+        Rank-only chunks (interest seeds, private documents) are never evidence.
 
         ``qvec`` is the query vector :meth:`rank` already embedded. An index
         that searches by vector (the SQL and HTTP stores) reuses it when it is

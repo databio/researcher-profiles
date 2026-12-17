@@ -30,6 +30,7 @@ from ._sqlite import (
 from .backends import EmbeddingBackend, encoder_for, get_backend, same_space, stored_name_of
 from .chunking import (
     PAPER_CHUNK_TYPES,
+    RANK_ONLY_SOURCE_TYPES,
     Chunk,
     enumerate_source_chunks,
 )
@@ -58,6 +59,10 @@ class IndexReport:
     removed: int = 0
     backend_name: str = ""
     duration_s: float = 0.0
+    #: Chunks enumerated for this build.
+    total: int = 0
+    #: True only when the build returned and the index holds exactly ``total`` rows.
+    complete: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -112,6 +117,9 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+#: The most neighbours sqlite-vec returns for one query.
+_MAX_KNN = 4096
+
 # Params: (blob, k).
 _SEARCH_SELECT = (
     "SELECT c.id, c.source_type, c.source_id, c.chunk_index, c.section, "
@@ -122,17 +130,32 @@ _SEARCH_SELECT = (
 )
 
 
+def _neighbours(conn: sqlite3.Connection, blob: bytes, k: int) -> list[tuple]:
+    """The ``k`` rows nearest ``blob``, plus one for every rank-only row.
+
+    vec0 cannot filter, so the caller skips the rank-only rows; asking for that
+    many more means they cannot crowd out a hit.
+    """
+    marks = ", ".join("?" for _ in RANK_ONLY_SOURCE_TYPES)
+    n_hidden = conn.execute(
+        f"SELECT COUNT(*) FROM chunks WHERE source_type IN ({marks})",
+        tuple(RANK_ONLY_SOURCE_TYPES),
+    ).fetchone()[0]
+    return conn.execute(_SEARCH_SELECT, (blob, min(k + n_hidden, _MAX_KNN))).fetchall()
+
+
 def _rows_to_hits(rows, query_vec, k, *, skip=None) -> list["SearchHit"]:
     """Map ``_SEARCH_SELECT`` rows to ``SearchHit``s, recomputing NULL distances.
 
-    ``skip(source_type, source_id, chunk_index)`` drops matching rows before
-    they count toward ``k``. ``query_vec`` is used only when vec0 returns a
-    NULL distance and the score must be recomputed in Python.
+    A rank-only row is never a hit. ``skip(source_type, source_id,
+    chunk_index)`` drops matching rows too, before they count toward ``k``.
+    ``query_vec`` is used only when vec0 returns a NULL distance and the score
+    must be recomputed in Python.
     """
     hits: list[SearchHit] = []
     for row in rows:
         _id, stype, sid, cidx, section, text, meta_str, distance, emb_blob = row
-        if skip is not None and skip(stype, sid, cidx):
+        if stype in RANK_ONLY_SOURCE_TYPES or (skip is not None and skip(stype, sid, cidx)):
             continue
         if distance is None:
             # vec0 occasionally returns NULL distance for valid rows.
@@ -415,11 +438,25 @@ class SqliteEmbeddingIndex:
                     report.removed += 1
         conn.commit()
 
+    def _seed_from_flat(self, be: EmbeddingBackend) -> None:
+        """Start a first build from the flat form's vectors, when ``be`` made them."""
+        from .flat import FlatEmbeddingIndex, rebuild_sqlite_from_flat
+
+        try:
+            flat = FlatEmbeddingIndex.load(self.profile_dir)
+            if (flat.backend_spec, flat.dim) == (stored_name_of(be), be.dim):
+                rebuild_sqlite_from_flat(self.profile_dir)
+        # The flat form is whatever the profile came with; without a usable one
+        # every chunk is embedded.
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            logger.debug("no usable flat form in %s: %s", self.profile_dir, e)
+
     def build_index(
         self,
         *,
         force: bool = False,
         backend: EmbeddingBackend | str | None = None,
+        reuse_flat: bool = False,
     ) -> IndexReport:
         if os.environ.get("RESEARCHER_PROFILES_DISABLE_INDEX") == "1":
             logger.info("RESEARCHER_PROFILES_DISABLE_INDEX=1; build_index no-op")
@@ -439,6 +476,8 @@ class SqliteEmbeddingIndex:
             )
             return IndexReport(backend_name=stored_name_of(be))
 
+        if reuse_flat and not self.db_path.exists():
+            self._seed_from_flat(be)
         existing_meta = self._prepare_db(be, force=force)
         conn = connect_vec(self.db_path, create_parents=True)
         report = IndexReport(backend_name=stored_name_of(be))
@@ -464,6 +503,9 @@ class SqliteEmbeddingIndex:
             report.skipped = skipped
             self._embed_and_write(conn, be, to_embed, report)
             self._prune_stale(conn, chunks, report)
+            report.total = len(chunks)
+            n_rows = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+            report.complete = n_rows == report.total
 
             write_index_meta(conn, {"last_built_at": now_iso()})
         finally:
@@ -607,6 +649,7 @@ class SqliteEmbeddingIndex:
         k: int = 5,
         filter: dict | None = None,
     ) -> list[SearchHit]:
+        """The ``k`` chunks nearest ``query``; rank-only chunks are never among them."""
         if not query or not query.strip():
             return []
         conn, be = self._open_for_search()
@@ -625,7 +668,7 @@ class SqliteEmbeddingIndex:
 
             # vec0 cannot filter, so over-fetch and post-filter.
             fetch_k = k * 4 if type_filter else k
-            rows = conn.execute(_SEARCH_SELECT, (blob, fetch_k)).fetchall()
+            rows = _neighbours(conn, blob, fetch_k)
             skip = None
             if type_filter:
 
@@ -654,8 +697,7 @@ class SqliteEmbeddingIndex:
                 return []
             blob = row[0]
             query_vec = deserialize_vec(blob)
-            fetch_k = k + 1
-            rows = conn.execute(_SEARCH_SELECT, (blob, fetch_k)).fetchall()
+            rows = _neighbours(conn, blob, k + 1)
             return _rows_to_hits(
                 rows,
                 query_vec,

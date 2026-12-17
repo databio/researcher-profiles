@@ -304,6 +304,7 @@ _PLAN_PATH_CAP = 20
 
 #: What each archive-builder drop reason means to somebody reading a push.
 _DROP_WARNINGS = {
+    "bad_name": "have a name no manifest can list and did not ship",
     "not_in_spec": "are not profile members and did not ship",
     "legacy_cache": f"are under the retired {LEGACY_CACHE_DIRNAME}/ directory and did not ship",
 }
@@ -370,7 +371,8 @@ def _plan_report(plan, url: str, mode: str) -> list[str]:
 def _warn_dropped(dropped: dict[str, list[str]]) -> None:
     """Warn on stderr about what the archive builder left behind.
 
-    Withheld fulltext is the default, so it is a count, not a warning.
+    Withheld fulltext is the default, so it is a count, not a warning. A cache
+    is built where it is used, so leaving it is no news.
     """
     fulltext = dropped.get("fulltext") or []
     if fulltext:
@@ -380,7 +382,7 @@ def _warn_dropped(dropped: dict[str, list[str]]) -> None:
             file=sys.stderr,
         )
     for reason, paths in sorted(dropped.items()):
-        if reason == "fulltext" or not paths:
+        if reason in ("fulltext", "local_cache") or not paths:
             continue
         what = _DROP_WARNINGS.get(reason, "did not ship")
         shown = ", ".join(paths[:5]) + (", ..." if len(paths) > 5 else "")

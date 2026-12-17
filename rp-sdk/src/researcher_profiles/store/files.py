@@ -1,7 +1,7 @@
 """``FilesystemProfileStore``: profiles as directories under one root.
 
 Core-only: nothing here imports FastAPI or SQLModel. ``api.upload`` is imported
-inside :meth:`FilesystemProfileStore.commit_directory` because importing it at
+inside :meth:`FilesystemProfileStore.commit_folder` because importing it at
 module scope would pull FastAPI onto the core import path.
 """
 
@@ -11,25 +11,34 @@ import os
 import re
 import shutil
 import sqlite3
+import tempfile
 import uuid
 from collections import OrderedDict
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
-from pydantic import ValidationError
-
-from ..errors import ProfileError, ProfileWriteError
+from ..errors import ProfileWriteError
 from ..profile import ResearcherProfile
-from ..schema import GrantRecord, PaperRecord, ProfileDocument
-from ..utils.paths import STORE_CACHE_DIRNAME, cache_dir
+from ..profile.folder import ProfileFolder
+from ..schema import (
+    FLAT_INDEX_URL,
+    PROFILE_DOCUMENT,
+    SQLITE_INDEX_URL,
+    GrantRecord,
+    PaperRecord,
+    ProfileDocument,
+    ProfilePath,
+)
+from ..utils.paths import STORE_CACHE_DIRNAME, derived_cache_path
 from ._analytics import _AnalyticsAccessors
+from ._index import build_search_index
 from .hooks import _HookedStore
 from .protocol import (
     DuplicateIdentityError,
     IngestResult,
     ProfileNotFoundError,
     ProfileRef,
-    UploadError,
+    load_staged,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -46,12 +55,12 @@ __all__ = ["FilesystemProfileStore", "swap_profile_dir"]
 _RID_LINE_RE = re.compile(r'"rid"\s*:\s*"([^"]+)"')
 
 
-def _rid_from_document_text(path: Path) -> Optional[str]:
+def _rid_from_document_text(folder: ProfileFolder) -> Optional[str]:
     try:
-        text = path.read_text(encoding="utf-8")
+        raw = folder.read(PROFILE_DOCUMENT) or b""
     except OSError:
         return None
-    m = _RID_LINE_RE.search(text)
+    m = _RID_LINE_RE.search(raw.decode("utf-8", errors="replace"))
     return m.group(1) if m else None
 
 
@@ -78,24 +87,23 @@ def swap_profile_dir(root: Path, slug: str, staging_dir: Path) -> Path:
     return target
 
 
-def _strip_staged_document(staging: Path) -> None:
+def _strip_staged_document(folder: ProfileFolder) -> None:
     """Drop registry-issued proofs from a staged ``profile.jsonld`` before it goes live.
 
-    A staged directory never passes ``save_document``, so it needs its own
+    A staged folder never passes ``save_document``, so it needs its own
     strip. Untouched when there is nothing to drop, so pushed bytes stay
     verbatim.
     """
     from ..profile.storage import persistable_document
     from ..schema.jsonld import canonical_dumps
 
-    path = staging / "profile.jsonld"
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(folder.read(PROFILE_DOCUMENT) or b"")
     except (OSError, ValueError):
         return  # the load below reports an unreadable document
-    stripped = persistable_document(data, where=str(path))
+    stripped = persistable_document(data, where=str(folder.root))
     if stripped is not data:
-        path.write_text(canonical_dumps(stripped), encoding="utf-8")
+        folder.write(PROFILE_DOCUMENT, canonical_dumps(stripped).encode("utf-8"))
 
 
 class FilesystemProfileStore(_HookedStore, _AnalyticsAccessors):
@@ -153,6 +161,16 @@ class FilesystemProfileStore(_HookedStore, _AnalyticsAccessors):
 
     # --- enumeration and lookup ---------------------------------------------
 
+    def _folder(self, slug: str) -> ProfileFolder:
+        return ProfileFolder(self._root / slug)
+
+    def _holds(self, name: str) -> bool:
+        """Whether the root has a profile directory called ``name`` (one plain name)."""
+        path = ProfilePath.parse(name)
+        if path is None or len(path.segments) != 1:
+            return False
+        return self._folder(name).stat(PROFILE_DOCUMENT) is not None
+
     def list_slugs(self) -> list[str]:
         if not self._root.is_dir():
             return []
@@ -162,7 +180,7 @@ class FilesystemProfileStore(_HookedStore, _AnalyticsAccessors):
                 # Hidden dirs are never profiles (the store's ``.cache/`` memo dir,
                 # upload staging/backup dirs).
                 continue
-            if child.is_dir() and (child / "profile.jsonld").is_file():
+            if self._holds(child.name):
                 out.append(child.name)
         return out
 
@@ -173,7 +191,7 @@ class FilesystemProfileStore(_HookedStore, _AnalyticsAccessors):
         """
         if not isinstance(ref, str) or not ref:
             raise ProfileNotFoundError(f"nothing in {self._root} matches {ref!r}")
-        if (self._root / ref / "profile.jsonld").is_file():
+        if self._holds(ref):
             return ref
         mapped = self._rid_map().get(ref)
         if mapped is None:
@@ -281,18 +299,14 @@ class FilesystemProfileStore(_HookedStore, _AnalyticsAccessors):
                 data = json.loads(index.read_text(encoding="utf-8"))
                 by_rid = data.get("by_rid")
                 if isinstance(by_rid, dict):
-                    mapping = {
-                        str(k): str(v)
-                        for k, v in by_rid.items()
-                        if (self._root / str(v) / "profile.jsonld").is_file()
-                    }
+                    mapping = {str(k): str(v) for k, v in by_rid.items() if self._holds(str(v))}
                     if set(mapping.values()) != set(self.list_slugs()):
                         mapping = {}  # stale: a profile appeared or vanished
             except (OSError, json.JSONDecodeError, TypeError):
                 mapping = {}
         if not mapping:
             for slug in self.list_slugs():
-                rid = _rid_from_document_text(self._root / slug / "profile.jsonld")
+                rid = _rid_from_document_text(self._folder(slug))
                 if not rid:
                     continue
                 prior = mapping.get(rid)
@@ -409,7 +423,7 @@ class FilesystemProfileStore(_HookedStore, _AnalyticsAccessors):
                 for content_url, text in (artifacts or {}).items():
                     part = declared[content_url]
                     prof.storage.write_artifact(
-                        content_url,
+                        part.content_url,
                         text,
                         role=part.role or "artifact",
                         name=part.name or content_url,
@@ -469,100 +483,70 @@ class FilesystemProfileStore(_HookedStore, _AnalyticsAccessors):
         self._bump_generation()
         return rid
 
-    def commit_directory(
-        self, slug: str, staging: Path, *, build_missing_index: bool = False
+    def commit_folder(
+        self, slug: str, folder: ProfileFolder, *, build_index: bool = False
     ) -> IngestResult:
-        """Validate a staged directory loads, then atomically swap it live.
+        """Validate a staged folder loads, then atomically swap it live.
 
-        With ``build_missing_index`` and no ``.cache/embeddings.sqlite``, a
-        best-effort build runs afterwards; failure leaves the profile committed
-        but unindexed rather than raising.
+        The folder itself becomes the profile. See
+        :meth:`~.protocol.ProfileStore.commit_folder`.
         """
-        _strip_staged_document(Path(staging))
-        try:
-            staged = ResearcherProfile.from_files(staging)
-            name = staged.metadata.name
-            level = str(staged.level)
-            rid = getattr(staged, "rid", None)
-        except (OSError, ValueError, ProfileError, ValidationError) as e:
-            raise UploadError(f"staged profile failed to load: {e}") from e
-
-        target = swap_profile_dir(self._root, slug, Path(staging))
+        folder.delete(SQLITE_INDEX_URL)  # a store opens only an index it built
+        _strip_staged_document(folder)
+        staged = load_staged(folder)
+        name, level, rid = staged.metadata.name, str(staged.level), staged.rid
+        if build_index:
+            build_search_index(folder, reuse_flat=True)
+        swap_profile_dir(self._root, slug, folder.root)
         self.evict(slug)
         self._rid_map_stamp = None
         self._bump_generation()
-        indexed = (cache_dir(target) / "embeddings.sqlite").is_file()
-        if not indexed and build_missing_index:
-            indexed = self._try_build_index(target)
-        return IngestResult(slug=slug, rid=rid, name=name, level=level, indexed=indexed)
+        return IngestResult(
+            slug=slug, rid=rid, name=name, level=level, indexed=self.has_vector_index(slug)
+        )
 
-    @staticmethod
-    def _try_build_index(profile_dir: Path) -> bool:
-        try:
-            from ..embeddings import build_index
-
-            build_index(profile_dir)
-        # Boundary: anything the embedding stack raises leaves the profile
-        # committed but unindexed.
-        except Exception:
-            logger.warning("post-ingest index build failed for %s", profile_dir, exc_info=True)
-        return (cache_dir(profile_dir) / "embeddings.sqlite").is_file()
-
-    def export_directory(self, ref: str, dest: Path) -> Path:
-        """Copy a profile directory to ``dest``. Build state is not copied."""
+    def refresh_vectors(self, ref: str) -> bool:
+        """Rebuild a profile's index beside it, then put it in place in one step."""
         slug = self.resolve_slug(ref)
-        out = Path(dest).expanduser()
-        out.mkdir(parents=True, exist_ok=True)
-        src = self._root / slug
-        for item in src.rglob("*"):
-            if not item.is_file():
-                continue
-            target = out / item.relative_to(src)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(item, target)
+        try:
+            with tempfile.TemporaryDirectory(prefix="rp-refresh-") as tmp:
+                copy = self.export_folder(slug, Path(tmp))
+                copy.delete(SQLITE_INDEX_URL)
+                if not build_search_index(copy, reuse_flat=True):
+                    return False
+                self._folder(slug).write(SQLITE_INDEX_URL, copy.read(SQLITE_INDEX_URL) or b"")
+        # Best effort: the vectors the profile had still serve.
+        except Exception:
+            logger.warning("refresh_vectors failed for %s", ref, exc_info=True)
+            return False
+        self.evict(slug)
+        self._bump_generation()
+        return True
+
+    def export_folder(self, ref: str, dest: Path) -> ProfileFolder:
+        """Copy a profile directory to ``dest``. Build state is not copied."""
+        src = self._folder(self.resolve_slug(ref))
+        out = ProfileFolder(Path(dest).expanduser(), create=True)
+        for path in src.files():
+            out.write(path, src.read(path) or b"")
         return out
 
     # --- bytes ---------------------------------------------------------------
 
     def document_bytes(self, ref: str) -> bytes:
+        return self.artifact_bytes(ref, PROFILE_DOCUMENT)
+
+    def artifact_bytes(self, ref: str, content_url: ProfilePath) -> bytes:
         slug = self.resolve_slug(ref)
-        path = self._root / slug / "profile.jsonld"
         try:
-            return path.read_bytes()
-        except OSError as e:
-            raise ProfileNotFoundError(f"could not read {path}: {e}") from e
-
-    def held_artifacts(self, ref: str) -> dict[str, int | None]:
-        """Manifest entries whose file exists under the profile directory, with its size."""
-        slug = self.resolve_slug(ref)
-        profile_root = (self._root / slug).resolve()
-        out: dict[str, int | None] = {}
-        for part in self.get(slug).manifest():
-            path = profile_root / part.content_url
-            try:
-                out[part.content_url] = path.stat().st_size if path.is_file() else None
-            except OSError:
-                continue
-            if out[part.content_url] is None:
-                del out[part.content_url]
-        return out
-
-    def artifact_bytes(self, ref: str, content_url: str) -> bytes:
-        """Read one artifact, refusing anything that escapes the profile dir.
-
-        The traversal check lives in the store so every caller inherits it.
-        """
-        slug = self.resolve_slug(ref)
-        profile_root = (self._root / slug).resolve()
-        path = (profile_root / content_url).resolve()
-        if profile_root not in path.parents:
-            raise ProfileNotFoundError(f"artifact {content_url!r} is not inside profile {slug!r}")
-        try:
-            return path.read_bytes()
+            data = self._folder(slug).read(content_url)
         except OSError as e:
             raise ProfileNotFoundError(
                 f"artifact {content_url!r} of profile {slug!r} could not be read: {e}"
             ) from e
+        if data is None:
+            raise ProfileNotFoundError(f"profile {slug!r} holds no file {content_url!r}")
+        return data
 
     def content_hash(self, ref: str) -> str:
         """Recomputed per call: this backend stores no digest column."""
@@ -580,19 +564,17 @@ class FilesystemProfileStore(_HookedStore, _AnalyticsAccessors):
         from ..embeddings.cache import index_backend_name
 
         for slug in self.list_slugs():
-            d = self._root / slug
-            if (cache_dir(d) / "embeddings.sqlite").is_file():
-                name = index_backend_name(d)
+            folder = self._folder(slug)
+            if folder.stat(SQLITE_INDEX_URL) is not None:
+                name = index_backend_name(folder.root)
                 if name:
                     return name
-            flat = d / "embeddings" / "index.json"
-            if flat.is_file():
-                try:
-                    spec = json.loads(flat.read_text(encoding="utf-8")).get("backend_spec")
-                except (OSError, json.JSONDecodeError, AttributeError):
-                    continue
-                if spec:
-                    return str(spec)
+            try:
+                spec = json.loads(folder.read(FLAT_INDEX_URL) or b"{}").get("backend_spec")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if spec:
+                return str(spec)
         return None
 
     def has_vector_index(self, ref: str) -> bool:
@@ -601,11 +583,12 @@ class FilesystemProfileStore(_HookedStore, _AnalyticsAccessors):
             slug = self.resolve_slug(ref)
         except ProfileNotFoundError:
             return False
-        d = self._root / slug
-        db_path = cache_dir(d) / "embeddings.sqlite"
-        if db_path.is_file():
+        folder = self._folder(slug)
+        if folder.stat(SQLITE_INDEX_URL) is not None:
             try:
-                conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+                conn = sqlite3.connect(
+                    f"file:{derived_cache_path(folder.root, 'embeddings.sqlite')}?mode=ro", uri=True
+                )
                 try:
                     row = conn.execute("SELECT 1 FROM chunks LIMIT 1").fetchone()
                     return row is not None
@@ -613,7 +596,7 @@ class FilesystemProfileStore(_HookedStore, _AnalyticsAccessors):
                     conn.close()
             except (sqlite3.Error, OSError):
                 return False
-        return (d / "embeddings" / "index.json").is_file()
+        return folder.stat(FLAT_INDEX_URL) is not None
 
     def vector_index(self, ref: str) -> "VectorIndex":
         """The profile's vectors: the build-local sqlite, else the served flat form.
@@ -630,12 +613,12 @@ class FilesystemProfileStore(_HookedStore, _AnalyticsAccessors):
         from ..embeddings.cache import SqliteEmbeddingIndex
         from ..embeddings.flat import FlatEmbeddingIndex
 
-        d = self._root / slug
+        folder = self._folder(slug)
         index: "VectorIndex"
-        if (cache_dir(d) / "embeddings.sqlite").is_file():
-            index = SqliteEmbeddingIndex(d, profile_document=self.get(slug).metadata)
-        elif (d / "embeddings" / "index.json").is_file():
-            index = FlatEmbeddingIndex.load(d / "embeddings")
+        if folder.stat(SQLITE_INDEX_URL) is not None:
+            index = SqliteEmbeddingIndex(folder.root, profile_document=self.get(slug).metadata)
+        elif folder.stat(FLAT_INDEX_URL) is not None:
+            index = FlatEmbeddingIndex.load(folder.root)
         else:
             raise IndexNotBuiltError(
                 f"profile {slug!r} in {self._root} has no vectors: neither "

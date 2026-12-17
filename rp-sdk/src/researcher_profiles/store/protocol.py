@@ -8,7 +8,9 @@ from typing import TYPE_CHECKING, Any, Optional, Protocol, runtime_checkable
 
 from ..errors import ProfileError, ProfileWriteError
 from ..profile import ResearcherProfile
+from ..profile.folder import ProfileFolder
 from ..profile.write_unit import WriteHook
+from ..schema import ProfilePath
 
 if TYPE_CHECKING:  # pragma: no cover
     import numpy as np
@@ -71,6 +73,22 @@ class UploadError(ValueError):
     Defined here, not in ``api.upload``, so backends need not import the HTTP
     layer to raise it.
     """
+
+
+def load_staged(folder: ProfileFolder) -> ResearcherProfile:
+    """A staged folder as a profile; an :class:`UploadError` when it does not load.
+
+    Reads the document and the lists nothing else in a commit reads (interest
+    papers, not-interested papers, private documents): a bad one would go live
+    and then fail every later read or edit of it.
+    """
+    try:
+        staged = ResearcherProfile.from_files(folder.root)
+        for part in ("metadata", "seed_papers", "not_interested_papers", "private_documents"):
+            getattr(staged, part)
+    except (OSError, ValueError, ProfileError) as e:
+        raise UploadError(f"staged profile failed to load: {e}") from e
+    return staged
 
 
 class DuplicateIdentityError(ValueError):
@@ -199,13 +217,11 @@ def _content_token(prof: Any, content_hash: str) -> str | None:
     root = getattr(prof.storage, "directory", None)
     if root is None:
         return None
+    folder = ProfileFolder(root)
     h = hashlib.sha256(content_hash.encode("utf-8"))
     for part in sorted(prof.manifest(), key=lambda p: p.content_url):
-        try:
-            st = (Path(root) / part.content_url).stat()
-            stamp = f"{st.st_size}:{st.st_mtime_ns}"
-        except OSError:
-            stamp = "-"
+        st = folder.stat(part.content_url)
+        stamp = "-" if st is None else f"{st.st_size}:{st.st_mtime_ns}"
         h.update(f"\0{part.content_url}\0{stamp}".encode())
     return h.hexdigest()[:20]
 
@@ -219,19 +235,22 @@ LIST_ROW_FIELDS: tuple[str, ...] = tuple(f.name for f in fields(ListRow))
 
 @dataclass
 class IngestResult:
-    """Outcome of committing one staged profile directory into a store."""
+    """Outcome of committing one staged profile folder into a store."""
 
     slug: str
     rid: str | None
     name: str
     level: str
-    #: Whether a built embedding index is present afterwards. Always ``False``
-    #: on a store with no filesystem.
+    #: Whether the store holds search vectors for the profile afterwards.
     indexed: bool
     #: Live files carried over rather than deleted, by class
-    #: (``{"fulltext": 53, "index": 1}``); see ``upload.WITHHELD_CLASSES``.
-    #: Filled in by ``ingest_archive``, not by ``commit_directory``.
+    #: (``{"fulltext": 53, "index": 3}``); see ``upload.WITHHELD_CLASSES``.
+    #: Filled in by ``ingest_archive``, not by ``commit_folder``.
     kept: dict[str, int] = field(default_factory=dict)
+    #: Files the archive carried that the server does not store, by reason:
+    #: ``fulltext`` without ``accept_fulltext``, ``local_cache`` for anything
+    #: under ``.cache/``. Filled in by ``ingest_archive``.
+    dropped: dict[str, int] = field(default_factory=dict)
     #: Manifest entries the server added back for kept files the incoming
     #: manifest did not list. Filled in by ``ingest_archive``; see
     #: ``upload._splice_kept_into_manifest``.
@@ -396,19 +415,19 @@ class ProfileStore(Protocol):
     def merge_into(
         self,
         retired_ref: "str | int",
-        staging: Path,
+        folder: ProfileFolder,
         *,
         survivor_ref: "str | int | None",
         survivor_rid: str,
         survivor_slug: str,
-        build_missing_index: bool = True,
+        build_index: bool = True,
     ) -> IngestResult:
         """Retire one record into another in ONE write unit.
 
         ``survivor_ref`` names the live record that receives the staged
         content; the retired record is deleted. ``None`` is a **convert**: the
         retired record itself survives, under ``survivor_rid``. Either way the
-        staged directory's rid must be ``survivor_rid``. When the rid changes,
+        staged folder's rid must be ``survivor_rid``. When the rid changes,
         every other record about the retired rid moves to ``survivor_rid`` and
         an alias keeps the retired rid resolving (:meth:`successor_rid`); a
         retired slug keeps resolving to the survivor. Pre-commit hooks see
@@ -483,32 +502,46 @@ class ProfileStore(Protocol):
         """Remove a profile and everything belonging to it. Returns its rid."""
         ...
 
-    def commit_directory(
-        self, slug: str, staging: Path, *, build_missing_index: bool = False
+    def commit_folder(
+        self, slug: str, folder: ProfileFolder, *, build_index: bool = False
     ) -> IngestResult:
-        """Make a fully-staged profile directory live in this store.
+        """Make a fully-staged profile folder live in this store.
 
-        ``staging`` is a complete profile directory (``profile.jsonld`` at its
-        root): the interchange format, not the storage format. "Live" is an
-        atomic rename for the filesystem, a transaction for SQL. A replace (the
+        ``folder`` is a complete profile (``profile.jsonld`` at its root): the
+        interchange format, not the storage format. The profile is the files
+        the folder holds; a manifest entry with no file has no content. "Live"
+        is an atomic rename for the filesystem, a transaction for SQL. A replace (the
         slug is live) keeps the record and its record key, and refuses a
         staged rid that differs.
         Where slugs have aliases (SQL), a former slug is a replace of the
         record it leads to when that record is about the staged rid; the
         record keeps its live slug, which the result names.
 
-        ``build_missing_index`` asks for a best-effort embedding-index build
-        afterwards; a backend with no filesystem ignores it.
+        A ``.cache/embeddings.sqlite`` in the folder is deleted, never opened:
+        a store opens only an index it built. ``build_index`` asks it to build
+        one now from the files, private text included, best effort; it embeds
+        only the text the flat form under ``embeddings/`` leaves out, or all of
+        it when another encoder made that form. Without it, search runs over
+        the flat form, which is public text only.
 
-        Raises :class:`UploadError` if the staged directory does not load, and
+        Raises :class:`UploadError` if the staged folder does not load, and
         :class:`RetiredRidError` for a retired rid or slug.
         """
         ...
 
-    def export_directory(self, ref: str, dest: Path) -> Path:
-        """Materialize a profile as a directory at ``dest``. Returns ``dest``.
+    def export_folder(self, ref: str, dest: Path) -> ProfileFolder:
+        """Write a profile into the directory ``dest`` and return it as a folder.
 
-        The inverse of :meth:`commit_directory`.
+        The inverse of :meth:`commit_folder`.
+        """
+        ...
+
+    def refresh_vectors(self, ref: "str | int") -> bool:
+        """Rebuild one profile's search vectors from its text, private text included.
+
+        Best effort, and never raises: ``False`` when there is no embedding
+        stack or the build fails, and then the old vectors keep serving. It
+        embeds text, so it can take a minute for a large profile.
         """
         ...
 
@@ -522,17 +555,7 @@ class ProfileStore(Protocol):
         """
         ...
 
-    def held_artifacts(self, ref: str) -> dict[str, int | None]:
-        """``{contentUrl: stored size in bytes}`` for every body this store holds.
-
-        A manifest row can outlive its body (a push withholds full text by
-        default), so "listed" is not "fetchable". Reads no body. A size is
-        ``None`` when the store cannot say cheaply. Raises
-        :class:`ProfileNotFoundError` when the profile is absent.
-        """
-        ...
-
-    def artifact_bytes(self, ref: str, content_url: str) -> bytes:
+    def artifact_bytes(self, ref: str, content_url: ProfilePath) -> bytes:
         """One manifest artifact's bytes, addressed by its ``contentUrl``.
 
         Raises :class:`ProfileNotFoundError` when the profile or the artifact is
@@ -556,7 +579,7 @@ class ProfileStore(Protocol):
 
         Registered on the store, not an HTTP app, so writes that bypass the
         routes still fire it. On a SQL store an upload is a write too
-        (``put``, ``commit_directory``, ``import_directory``): the hooks run
+        (``put``, ``commit_folder``, ``import_directory``): the hooks run
         after its rows are written, with kind ``import``. A filesystem store
         swaps an uploaded directory in without running hooks. Applies to
         profiles already handed out too, so order relative to a first

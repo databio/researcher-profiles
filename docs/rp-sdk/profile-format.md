@@ -95,8 +95,9 @@ exactly the wrong one for a published artifact (see `conformsTo` below).
 
 Keeping a profile as files rather than a single blob makes it portable,
 inspectable, and composable. You can zip it, copy it, check it into version
-control, or diff it. Every `contentUrl` in the manifest is a relative path, so
-copying a profile to another server cannot break a link. The embedding index
+control, or diff it. Every `contentUrl` in the manifest is a relative path in
+[one plain form](../rp-spec/index.md#the-contenturl-path), so copying a profile
+to another server cannot break a link. The embedding index
 lives inside the directory (`.cache/embeddings.sqlite`), so a profile carries
 its own search index. Every artifact is human-readable
 JSON-LD or Markdown except the binary sqlite index, so you can read a profile
@@ -337,7 +338,7 @@ timestamp). Because it lives inside the profile directory, the profile remains
 self-contained and portable. See
 [Build and search the embeddings index](how-to/embeddings-index.md).
 
-This file is a build-time format; it is never published. The published tree uses
+This file is a build-time format; it is never published or pushed. The published tree uses
 flat float32 blobs (`embeddings/<model>.bin`) and JSON sidecar files
 (`embeddings/index.json`, `embeddings/<model>.chunks.json`) instead. See the
 [Embeddings specification](../rp-spec/embeddings.md) for the published format.

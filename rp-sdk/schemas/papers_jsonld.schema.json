@@ -1,5 +1,67 @@
 {
   "$defs": {
+    "MeshHeading": {
+      "additionalProperties": true,
+      "description": "One MeSH descriptor a work is indexed with.\n\nA work has one heading per descriptor. The indexer's qualifiers (\"Breast\nNeoplasms/epidemiology\") are not kept.",
+      "properties": {
+        "@context": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "@Context"
+        },
+        "@id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "@Id"
+        },
+        "@type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "@Type"
+        },
+        "descriptor": {
+          "pattern": "^(http://id\\.nlm\\.nih\\.gov/mesh/)?D\\d+$",
+          "title": "Descriptor",
+          "type": "string"
+        },
+        "major": {
+          "default": false,
+          "title": "Major",
+          "type": "boolean"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "descriptor",
+        "name"
+      ],
+      "title": "MeshHeading",
+      "type": "object"
+    },
     "PaperRecord": {
       "additionalProperties": true,
       "description": "One work: a ``schema:ScholarlyArticle`` node.\n\nA specialization of :class:`~.ResearchOutput` that adds bibliographic,\nauthorship and access fields. Papers live in ``sources/papers.jsonld``,\nnot in the profile's ``researchOutputs`` list.\n\n``type`` here is the optional OpenAlex work type (``article``,\n``review``, ...). Build state is never part of the published record.",
@@ -286,6 +348,14 @@
           ],
           "default": null,
           "title": "Last Author"
+        },
+        "mesh": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/MeshHeading"
+          },
+          "title": "Mesh",
+          "type": "array"
         },
         "name": {
           "title": "Name",

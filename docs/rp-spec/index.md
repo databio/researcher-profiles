@@ -97,6 +97,7 @@ lovelace/
     SOUL.md
   sources/
     papers.jsonld
+    private_documents.jsonld   # private documents (optional). PRIVATE by default
     summaries/
       lovelace1843.summary.md
       ...
@@ -344,7 +345,7 @@ Each entry is an `ArtifactRef`:
 
 | Field | Required | Description |
 |-------|----------|-------------|
-| `contentUrl` | REQUIRED | Relative path from profile base |
+| `contentUrl` | REQUIRED | Relative path from profile base, in the [one form](#the-contenturl-path) below |
 | `@type` | optional | Defaults to `DigitalDocument` |
 | `name` | optional | Human-readable label |
 | `role` | optional | Machine token (see vocabulary below) |
@@ -361,6 +362,19 @@ consumer can only find an artifact by `role` when it is present.
 A consumer MUST NOT construct artifact URLs by convention. Find the entry
 by `role` (or `paperId`) and read its `contentUrl`.
 
+##### The `contentUrl` path
+
+A `contentUrl` MUST be a plain relative path to a file of the profile: no `.`,
+`..` or empty segment, no leading slash, no scheme, no space at either end of a
+segment, and no `\`, `%`, `?`, `#` or control character. It holds at most 1024
+characters, and at most 255 UTF-8 bytes in one segment. The `pattern` in
+`schemas/profile_jsonld.schema.json` states the rule, the byte limit aside. So a
+file of the profile has one spelling, and nothing else can be named. A server
+MUST refuse a write that breaks it.
+
+An entry whose file is absent is an entry with no content, not an error: a
+server answers `404` for it.
+
 ##### Role vocabulary
 
 | Token | Array | Artifact |
@@ -371,6 +385,8 @@ by `role` (or `paperId`) and read its `contentUrl`.
 | `works` | hasPart | `sources/papers.jsonld` |
 | `grants` | hasPart | `sources/grants.jsonld` |
 | `seed_papers` | hasPart | `sources/seed_papers.jsonld` (tier `private` by default) |
+| `not_interested_papers` | hasPart | `sources/not_interested_papers.jsonld` (tier `private` by default) |
+| `private_documents` | hasPart | `sources/private_documents.jsonld` (tier `private` by default) |
 | `citations` | hasPart | `sources/citations.json` |
 | `paper_summary` | hasPart | `sources/summaries/<paper_id>.summary.md` |
 | `paper_fulltext` | hasPart | `sources/papers/<paper_id>.md` |
@@ -467,6 +483,8 @@ These files hold data that is too large, or the wrong shape, to embed in JSON.
     papers.jsonld             # REQUIRED. Works collection
     grants.jsonld             # when grant records exist
     seed_papers.jsonld        # interest seed papers (optional). PRIVATE by default
+    not_interested_papers.jsonld  # not-interested papers (optional). PRIVATE by default
+    private_documents.jsonld  # private documents (optional). PRIVATE by default
     citations.json            # citation graph (optional)
     summaries/<paper_id>.summary.md
     papers/<paper_id>.md      # full text. PRIVATE by default
@@ -506,6 +524,8 @@ Build state lives in `.build/<slug>/`, outside the profile directory.
 | `paper_id` | RECOMMENDED | Internal ID; joins to summaries |
 | `datePublished` | optional | Year as string |
 | `author` | RECOMMENDED | `Person` nodes (`{"@type": "Person", "name": ...}`), one per author, in order |
+| `topics` | optional | OpenAlex topic ids (`T…`), the primary topic first |
+| `mesh` | optional | [MeSH headings](vocabularies.md#mesh-headings-on-papers), `{descriptor, name, major}`, one per descriptor. An empty or missing list means unknown, never "about nothing" |
 
 Build fields (`status`, `contaminated`) stay in `.build/`, never here.
 
@@ -552,6 +572,81 @@ feed them into a synthesized narrative of the person's own work. A consumer
 MAY use them as an interest signal (ranking, matching, recommendation). Seed
 chunks in a published embedding index (`source_type` `seed_abstract`) take the
 tier of the seed list and MUST NOT be shown as the person's own text.
+
+A work is never both a seed and a not-interested paper. A writer that adds it
+to one list removes it from the other.
+
+#### Not-interested papers
+
+`sources/not_interested_papers.jsonld` is an optional `Collection` of papers
+the person marked off-topic: the negative counterpart of the seeds. It records
+what the person said about those papers, not a conclusion drawn from them. It is
+reached via the `not_interested_papers` manifest entry, and its default tier is
+`private`; the owner may re-tier it.
+
+Each `hasPart` entry has the same shape as a [seed](#interest-seed-papers),
+`openalex_id` or `doi` REQUIRED, except for `added_via`:
+
+| `added_via` | Meaning |
+|-------------|---------|
+| `owner` | The person listed the paper |
+| `feed_downvote` | A downvote in a literature feed |
+| `migration` | Carried over from another system |
+
+The list holds at most 500 entries. A writer that adds one to a full list
+removes the oldest by `dateCreated`, entries with no date first, and reports
+which it removed. It does not refuse the new entry.
+
+A consumer MAY use the list to rank similar papers lower, to match or recommend
+less strongly, and to stop showing the listed papers. A consumer MUST NOT:
+
+- show an entry as the person's own work or words, or list or count it as one
+  of their works;
+- treat an entry's topics as non-interests the person declared;
+- let an entry raise a score or start a search.
+
+Not-interested papers are never chunked into the embedding index, so they have
+no `source_type` (see [Embeddings, section 5](embeddings.md#5-chunk-metadata)).
+A consumer that wants vectors for them embeds the title and abstract with the
+model it ranks with.
+
+#### Private documents
+
+`sources/private_documents.jsonld` is an optional `Collection` of documents the
+person supplied that describe their work but are not published or shareable: a
+draft manuscript, a grant application, a specific aims page, a thesis proposal.
+Each is held as a short summary, never as the file or its full text. A record
+asserts neither authorship nor publication. The collection is reached via the
+`private_documents` manifest entry, and its default tier is `private`.
+
+Each `hasPart` entry:
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `@type` | REQUIRED | `DigitalDocument` |
+| `@id` | REQUIRED | `#private-document/<doc_id>` |
+| `doc_id` | REQUIRED | Opaque id chosen by the producer, unique in the list: 3 to 64 lowercase letters, digits, `_` or `-`, starting with a letter or digit. It SHOULD say nothing about the content, because it may appear in logs |
+| `name` | REQUIRED | Title, at most 300 characters |
+| `abstract` | REQUIRED | The summary, 200 to 6000 characters of readable text (the rule for [text artifacts](#text-artifacts)). It is the embedding input |
+| `kind` | optional | `manuscript`, `grant_application`, `specific_aims`, `thesis` or `other` |
+| `dateCreated` | optional | When the document was added |
+| `added_via` | optional | `owner` or `interview` |
+
+The list holds at most 50 documents. A writer refuses an add to a full list, and
+refuses a summary out of bounds rather than cutting it.
+
+A consumer MAY use private documents as an interest signal (the profile vector,
+ranking, matching), and collection centroids MAY include them
+([Embeddings, section 6](embeddings.md#6-privacy)). A consumer MUST NOT:
+
+- list them as the person's works, or count them as publications;
+- feed them into a synthesized narrative of the person's work;
+- show `name` or `abstract` to a reader below the collection's tier;
+- return a chunk of one (`source_type` `private_document`) as a passage, a
+  search hit or match evidence, at any tier, the owner's included.
+
+When a document is removed, a server MUST remove its text from everything it
+derived from the list, the search index included.
 
 #### Text artifacts
 
@@ -644,11 +739,11 @@ no fixed range or neutral value, so this spec adds both.
 | Field | Required | Meaning |
 |---|---|---|
 | `concept` | REQUIRED | The term (below) |
-| `weight` | optional | A number from -1 to 1. +1 is a core interest, 0 is declared neutral, -1 is a hard exclude, and values between -1 and 0 mean rank lower. **A missing weight means unknown, never 0.** |
-| `method` | REQUIRED | `declared` (the person said it), `inferred` (computed from papers or written by a model), or `imported` (copied from another record, e.g. ORCID keywords) |
-| `generator` | REQUIRED | What produced the entry, e.g. `user`, `llm`, `profile-wizard`, `openalex-topics@2026-09` |
+| `weight` | optional | A number from -1 to 1. +1 is a core interest, 0 is declared neutral, -1 is a hard exclude when the entry is `declared` (an inferred or imported -1 means rank lower), and values between -1 and 0 mean rank lower. **A missing weight means unknown, never 0.** |
+| `method` | REQUIRED | `declared` (the person said it), `inferred` (computed from papers or votes, or written by a model), or `imported` (copied from another record, e.g. ORCID keywords) |
+| `generator` | REQUIRED | What produced the entry, e.g. `user`, `llm`, `profile-wizard`, `openalex-topics@2026-09`, `pubmed-mesh@2026` |
 | `assertedAt` | REQUIRED | When the entry was made (`prov:generatedAtTime`). The same person may reassess a concept; this says which entry is newer |
-| `evidence` | optional | `{papers: [...], share: 0.45}`. Raw counts and shares live here, never in `weight` |
+| `evidence` | optional | `{papers: [...], share: 0.45, major_share: 0.2}`. Raw counts and shares live here, never in `weight`. `major_share`, for a MeSH concept, is the share of papers on which it is a major topic |
 
 A concept has one of two forms, never a mix:
 
@@ -674,8 +769,15 @@ weight 0 is in neither list. A free-text list written by a tool or a person
 becomes text-only entries (+0.5 for an interest, -0.5 for a non-interest).
 
 The spec says what a weight means, not how to compute one. An entry inferred
-from paper counts (`evidence.share`) leaves `weight` unset: how often a topic
-appears in someone's papers is not how much they care about it.
+from what the person wrote (paper counts, `evidence.share`) leaves `weight`
+unset: how often a topic appears in someone's papers is not how much they care
+about it. An entry inferred from what the person judged (for example, votes on
+papers) MAY carry a weight, and its `generator` names the producer.
+
+An inferred or imported weight never beats a declared one. A consumer SHOULD
+give it less force than a declared weight of the same value, and only a declared
+-1 drops anything. A host MAY keep such entries in its own private settings and
+never write them to the profile.
 
 An export MAY give a FOAF view with `foaf:topic_interest` for concepts with a
 positive weight only. Interests are never exported as `schema:knowsAbout`,

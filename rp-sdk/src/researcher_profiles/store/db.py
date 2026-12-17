@@ -71,9 +71,19 @@ import secrets
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Iterator, Optional
 
-from sqlalchemy import DateTime, ForeignKey, Integer, LargeBinary, UniqueConstraint, false
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Integer,
+    LargeBinary,
+    UniqueConstraint,
+    false,
+)
+from sqlalchemy.orm import validates
 from sqlmodel import JSON, Column, Field, SQLModel
 
+from ..schema import PROFILE_PATH_PATTERN, ProfilePath
 from ..schema.jsonld import canonical_dumps
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -600,8 +610,8 @@ class ArtifactRow(SQLModel, table=True):
     be a column name); :meth:`from_part` / :meth:`to_part` apply the mapping.
 
     Bodies: ``text`` for markdown / JSON / JSON-LD / HTML, ``data`` for binary.
-    Binary bodies are opt-in (``ProfileStore.put(..., include_binary=True)``)
-    because ``.cache/embeddings.sqlite`` can be tens of megabytes.
+    Binary bodies are opt-in (``ProfileStore.put(..., include_binary=True)``).
+    Nothing under ``.cache/`` has a body: its vectors are rows.
 
     ``rendered=True`` marks an artifact whose bytes are regenerated from the
     relational tables (``sources/papers.jsonld``, ``sources/grants.jsonld``);
@@ -612,11 +622,16 @@ class ArtifactRow(SQLModel, table=True):
     __tablename__ = "rp_artifacts"
     __table_args__ = (
         UniqueConstraint("profile_id", "content_url", name="uq_rp_artifacts_address"),
+        # Postgres only: SQLite has no regular expressions.
+        CheckConstraint(
+            f"content_url ~ '{PROFILE_PATH_PATTERN}'", name="ck_rp_artifacts_content_url"
+        ).ddl_if(dialect="postgresql"),
     )
 
     id: Optional[int] = Field(default=None, primary_key=True)
     profile_id: int = Field(foreign_key="rp_profiles.profile_id", index=True)
-    #: The relative path, exactly as ``ArtifactRef.contentUrl``.
+    #: The relative path, exactly as ``ArtifactRef.contentUrl``. Comes back from
+    #: the database as a plain ``str``: parse it before it names a file.
     content_url: str = Field(index=True)
 
     #: Which manifest list this entry belongs to: ``hasPart`` or ``subjectOf``.
@@ -643,6 +658,10 @@ class ArtifactRow(SQLModel, table=True):
     #: For a rendered collection: the node minus ``hasPart`` (``about``,
     #: ``dateModified``, ``@context``, ``conformsTo``, ...).
     envelope: Optional[dict] = Field(default=None, sa_column=Column(JSON))
+
+    @validates("content_url")
+    def _content_url_is_a_path(self, _key: str, value: str) -> str:
+        return ProfilePath(value)
 
     @classmethod
     def from_part(
@@ -799,7 +818,7 @@ class BuildStateRow(SQLModel, table=True):
 
     The SQL analogue of ``.build/<slug>/``: ``DROP TABLE rp_build_state`` must
     be safe, and every profile must still load afterwards. Never in the
-    manifest or an export bundle; :meth:`SqlProfileStore.export_directory`
+    manifest or an export bundle; :meth:`SqlProfileStore.export_folder`
     writes it only with ``with_build=True``. Stored whole because ``BuildState``
     makes no external schema promise.
     """

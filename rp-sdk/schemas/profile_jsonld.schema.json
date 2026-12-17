@@ -54,7 +54,7 @@
     },
     "ArtifactRef": {
       "additionalProperties": true,
-      "description": "One manifest entry: a typed link to one artifact (file) inside the profile.\n\n``contentUrl`` is always a relative path, so a profile stays portable\nacross servers.",
+      "description": "One manifest entry: a typed link to one artifact (file) inside the profile.\n\n``contentUrl`` is always a relative path inside the profile, so a profile\nstays portable across servers, and a file has one spelling.",
       "properties": {
         "@context": {
           "anyOf": [
@@ -105,6 +105,8 @@
           "title": "Bytes"
         },
         "contentUrl": {
+          "maxLength": 1024,
+          "pattern": "^(?:\\.?[^:. /\\\\%?#\\x00-\\x1f\\x7f-\\x9f](?:[^:/\\\\%?#\\x00-\\x1f\\x7f-\\x9f]*[^: /\\\\%?#\\x00-\\x1f\\x7f-\\x9f])?|\\.[. ][^:/\\\\%?#\\x00-\\x1f\\x7f-\\x9f]*[^: /\\\\%?#\\x00-\\x1f\\x7f-\\x9f])(?:/(?:\\.?[^. /\\\\%?#\\x00-\\x1f\\x7f-\\x9f](?:[^/\\\\%?#\\x00-\\x1f\\x7f-\\x9f]*[^ /\\\\%?#\\x00-\\x1f\\x7f-\\x9f])?|\\.[. ][^/\\\\%?#\\x00-\\x1f\\x7f-\\x9f]*[^ /\\\\%?#\\x00-\\x1f\\x7f-\\x9f]))*$",
           "title": "Contenturl",
           "type": "string"
         },
@@ -719,6 +721,20 @@
           "default": null,
           "title": "@Type"
         },
+        "major_share": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Major Share"
+        },
         "papers": {
           "default": [],
           "items": {
@@ -1029,7 +1045,7 @@
     },
     "ResearchInterest": {
       "additionalProperties": true,
-      "description": "One weighted person-to-concept link (``rp:ResearchInterest``).\n\nModeled on the Weighted Interest Ontology pattern (person ->\n``wi:WeightedInterest`` -> topic, with ``wi:weight``). ``weight`` is signed\nin ``[-1, 1]``: +1 a core interest, 0 declared neutral, -1 a hard exclude,\nand values between -1 and 0 mean rank lower. A missing weight means\n*unknown*, never 0, which is why an inferred entry built from paper counts\ncarries its share in ``evidence`` and leaves ``weight`` unset.\n\nSeveral entries may cover one concept; :func:`effective_interests` picks\nthe one that counts.",
+      "description": "One weighted person-to-concept link (``rp:ResearchInterest``).\n\nModeled on the Weighted Interest Ontology pattern (person ->\n``wi:WeightedInterest`` -> topic, with ``wi:weight``). ``weight`` is signed\nin ``[-1, 1]``: +1 a core interest, 0 declared neutral, -1 a hard exclude\nwhen the entry is ``declared``, and any other negative value means rank\nlower. A missing weight means *unknown*, never 0, which is why an inferred\nentry built from paper counts carries its share in ``evidence`` and leaves\n``weight`` unset. An inferred entry built from what the person judged\n(votes on papers) may carry one.\n\nSeveral entries may cover one concept; :func:`effective_interests` picks\nthe one that counts.",
       "properties": {
         "@context": {
           "anyOf": [

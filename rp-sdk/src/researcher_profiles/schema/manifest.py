@@ -1,4 +1,4 @@
-"""Generate the ``profile.jsonld`` manifest by walking a profile directory.
+"""Generate the ``profile.jsonld`` manifest from the files a profile directory holds.
 
 Every artifact gets one typed entry with a name, an encoding format, a role,
 and a **relative** ``contentUrl``, so a published profile stays portable
@@ -11,24 +11,38 @@ regenerable and not part of the record.
 
 import hashlib
 import json
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import TYPE_CHECKING, Any
 
-from ..utils.paths import CACHE_DIRNAME
 from ._parts import ArtifactRef
+from ._path import (
+    CITATIONS_URL,
+    CLINICAL_EXPERTISE_URL,
+    CV_URL,
+    EXPERTISE_URL,
+    FLAT_INDEX_URL,
+    GRANTS_URL,
+    NOT_INTERESTED_PAPERS_URL,
+    PAPERS_URL,
+    PRIVATE_DOCUMENTS_URL,
+    PROFILE_DOCUMENT,
+    SEED_PAPERS_URL,
+    SOUL_URL,
+    SQLITE_INDEX_URL,
+    SUMMARY_SUFFIX,
+    TRIALS_URL,
+    ProfilePath,
+)
+
+if TYPE_CHECKING:  # pragma: no cover
+    from ..profile.folder import ProfileFolder
 
 MARKDOWN = "text/markdown"
 JSONLD = "application/ld+json"
 JSON = "application/json"
 SQLITE = "application/vnd.sqlite3"
-
-#: Files under ``.cache/`` listed in the manifest. ``embeddings.sqlite`` is a
-#: derived index served at tier ``private``; the public servable embeddings
-#: are the flat blob/index/chunks under ``embeddings/``.
-PUBLISHED_CACHE = ("embeddings.sqlite",)
-
-_SUMMARY_SUFFIX = ".summary.md"
 
 
 #: Encoding formats whose bodies are text. A store may hold a binary
@@ -44,6 +58,19 @@ TEXT_FORMATS: frozenset[str] = frozenset(
 )
 
 
+def flat_index_paths(index: Any) -> tuple[ProfilePath, ProfilePath]:
+    """``(blob, chunks)``: the files an ``embeddings/index.json`` is read with.
+
+    Both sit beside it. A ``ValueError`` for an ``index`` whose ``file`` is not
+    the name of a file there.
+    """
+    name = index.get("file") if isinstance(index, dict) else None
+    blob = ProfilePath.parse(f"embeddings/{name}")
+    if not isinstance(name, str) or blob is None or len(blob.segments) != 2:
+        raise ValueError(f"embeddings/index.json names {name!r}, which is not a file beside it")
+    return blob, ProfilePath(f"embeddings/{Path(name).stem}.chunks.json")
+
+
 def is_text_artifact(encoding_format: str | None, content_url: str) -> bool:
     """Whether an artifact's body is text. The one definition of that question."""
     if encoding_format in TEXT_FORMATS:
@@ -54,7 +81,7 @@ def is_text_artifact(encoding_format: str | None, content_url: str) -> bool:
 
 
 def _part(
-    content_url: str,
+    content_url: ProfilePath,
     *,
     name: str,
     role: str,
@@ -73,11 +100,10 @@ def _part(
     )
 
 
-def _stamp(part: ArtifactRef, root: Path) -> ArtifactRef:
-    """Populate ``bytes`` and ``sha256`` from the file on disk, when present."""
-    f = root / part.content_url
-    if f.is_file():
-        data = f.read_bytes()
+def _stamp(part: ArtifactRef, folder: "ProfileFolder") -> ArtifactRef:
+    """Populate ``bytes`` and ``sha256`` from the file, when present."""
+    data = folder.read(part.content_url)
+    if data is not None:
         part.bytes = len(data)
         part.sha256 = hashlib.sha256(data).hexdigest()
     return part
@@ -87,7 +113,7 @@ def _stamp(part: ArtifactRef, root: Path) -> ArtifactRef:
 class _FileSpec:
     """One optional file at a fixed relative path, and how it is described."""
 
-    rel: str
+    rel: ProfilePath
     name: str
     role: str
     encoding_format: str
@@ -107,16 +133,16 @@ class _DirSpec:
 
 #: Persona documents: things *about* the person, carried in ``subjectOf``.
 _SUBJECT_SPECS: tuple[_FileSpec, ...] = (
-    _FileSpec("personality/SOUL.md", "SOUL", "soul", MARKDOWN),
-    _FileSpec("personality/expertise.md", "Expertise", "expertise", MARKDOWN),
+    _FileSpec(SOUL_URL, "SOUL", "soul", MARKDOWN),
+    _FileSpec(EXPERTISE_URL, "Expertise", "expertise", MARKDOWN),
     # Optional clinical extension.
     _FileSpec(
-        "personality/clinical_expertise.md",
+        CLINICAL_EXPERTISE_URL,
         "Clinical expertise",
         "clinical_expertise",
         MARKDOWN,
     ),
-    _FileSpec("personality/topics.json", "Research topics", "topics", JSON),
+    _FileSpec(ProfilePath("personality/topics.json"), "Research topics", "topics", JSON),
 )
 
 #: The roles that live in ``subjectOf`` rather than ``hasPart``.
@@ -124,45 +150,70 @@ SUBJECT_ROLES: frozenset[str] = frozenset(spec.role for spec in _SUBJECT_SPECS)
 
 #: The record and its sources, carried in ``hasPart``.
 _PART_SPECS: tuple[_FileSpec, ...] = (
-    _FileSpec("index.html", "Profile page", "html", "text/html"),
-    _FileSpec("SKILL.md", "Agent entry point", "agent_entry_point", MARKDOWN),
-    _FileSpec("sources/papers.jsonld", "Works", "works", JSONLD, type_="Collection"),
-    _FileSpec("sources/grants.jsonld", "Grants", "grants", JSONLD, type_="Collection"),
+    _FileSpec(ProfilePath("index.html"), "Profile page", "html", "text/html"),
+    _FileSpec(ProfilePath("SKILL.md"), "Agent entry point", "agent_entry_point", MARKDOWN),
+    _FileSpec(PAPERS_URL, "Works", "works", JSONLD, type_="Collection"),
+    _FileSpec(GRANTS_URL, "Grants", "grants", JSONLD, type_="Collection"),
     # Optional clinical extension; ``limited`` by role default.
-    _FileSpec("sources/trials.jsonld", "Clinical trials", "trials", JSONLD, type_="Collection"),
+    _FileSpec(TRIALS_URL, "Clinical trials", "trials", JSONLD, type_="Collection"),
     # Interest seed papers: interest, never authorship; ``private`` by role default.
     _FileSpec(
-        "sources/seed_papers.jsonld",
+        SEED_PAPERS_URL,
         "Interest seed papers",
         "seed_papers",
         JSONLD,
         type_="Collection",
     ),
-    _FileSpec("sources/citations.json", "Citations", "citations", JSON),
-    _FileSpec("sources/cv.md", "CV", "cv", MARKDOWN),
-    _FileSpec("sources/interview.md", "Interview digest", "interview", MARKDOWN),
+    # Papers marked off-topic, the seeds' counterpart; ``private`` by role default.
+    _FileSpec(
+        NOT_INTERESTED_PAPERS_URL,
+        "Not-interested papers",
+        "not_interested_papers",
+        JSONLD,
+        type_="Collection",
+    ),
+    # Summaries of the person's unpublished documents; ``private`` by role default.
+    _FileSpec(
+        PRIVATE_DOCUMENTS_URL,
+        "Private documents",
+        "private_documents",
+        JSONLD,
+        type_="Collection",
+    ),
+    _FileSpec(CITATIONS_URL, "Citations", "citations", JSON),
+    _FileSpec(CV_URL, "CV", "cv", MARKDOWN),
+    _FileSpec(ProfilePath("sources/interview.md"), "Interview digest", "interview", MARKDOWN),
 )
 
 _DIR_SPECS: tuple[_DirSpec, ...] = (
-    _DirSpec("sources/summaries", _SUMMARY_SUFFIX, "paper_summary", "Summary: ", True),
+    _DirSpec("sources/summaries", SUMMARY_SUFFIX, "paper_summary", "Summary: ", True),
     _DirSpec("sources/papers", ".md", "paper_fulltext", "Full text: ", True),
     _DirSpec("sources/web", ".md", "web", "Web page: ", False),
 )
 
-#: Flat servable embeddings. Separate from ``_PART_SPECS`` because they are
-#: listed after the directory scans, and that order is part of the published bytes.
+#: The search index. Separate from ``_PART_SPECS`` because it is listed after
+#: the directory scans, and that order is part of the published bytes.
 _INDEX_SPECS: tuple[_FileSpec, ...] = (
     _FileSpec(
-        "embeddings/index.json",
+        FLAT_INDEX_URL,
         "Embedding index",
         "embedding_index",
         JSON,
         type_="DataDownload",
     ),
+    # A derived index served at tier ``private``; nothing else under ``.cache/``
+    # is listed. The public embeddings are the flat files above.
+    _FileSpec(
+        SQLITE_INDEX_URL,
+        "Embedding index (local sqlite)",
+        "embedding_index_sqlite",
+        SQLITE,
+        type_="DataDownload",
+    ),
 )
 
 
-def _present_parts(root: Path, specs: Sequence[_FileSpec]) -> list[ArtifactRef]:
+def _present_parts(files: Collection[ProfilePath], specs: Sequence[_FileSpec]) -> list[ArtifactRef]:
     """A part for each spec whose file exists, in spec order."""
     return [
         _part(
@@ -173,23 +224,21 @@ def _present_parts(root: Path, specs: Sequence[_FileSpec]) -> list[ArtifactRef]:
             type_=spec.type_,
         )
         for spec in specs
-        if (root / spec.rel).is_file()
+        if spec.rel in files
     ]
 
 
-def _dir_parts(root: Path, spec: _DirSpec) -> list[ArtifactRef]:
-    """A part for each matching file in one scanned directory, sorted by name."""
-    directory = root / spec.rel_dir
-    if not directory.is_dir():
-        return []
+def _dir_parts(files: Collection[ProfilePath], spec: _DirSpec) -> list[ArtifactRef]:
+    """A part for each matching file directly in one directory, sorted by name."""
     out: list[ArtifactRef] = []
-    for f in sorted(directory.iterdir()):
-        if not (f.is_file() and f.name.endswith(spec.suffix)):
+    for path in sorted(files):
+        *dirs, name = path.segments
+        if "/".join(dirs) != spec.rel_dir or not name.endswith(spec.suffix):
             continue
-        stem = f.name[: -len(spec.suffix)]
+        stem = name[: -len(spec.suffix)]
         out.append(
             _part(
-                f"{spec.rel_dir}/{f.name}",
+                path,
                 name=f"{spec.name_prefix}{stem}",
                 role=spec.role,
                 encoding_format=MARKDOWN,
@@ -199,25 +248,10 @@ def _dir_parts(root: Path, spec: _DirSpec) -> list[ArtifactRef]:
     return out
 
 
-def _cache_parts(root: Path) -> list[ArtifactRef]:
-    """The derived sqlite index under ``.cache/`` (tier private)."""
-    return [
-        _part(
-            f"{CACHE_DIRNAME}/{name}",
-            name="Embedding index (local sqlite)",
-            role="embedding_index_sqlite",
-            encoding_format=SQLITE,
-            type_="DataDownload",
-        )
-        for name in PUBLISHED_CACHE
-        if (root / CACHE_DIRNAME / name).is_file()
-    ]
-
-
-def _recorded_digests(root: Path) -> dict[tuple[str, str], str]:
+def _recorded_digests(folder: "ProfileFolder") -> dict[tuple[str, str], str]:
     """``(contentUrl, sha256) -> inputsDigest`` from the recorded manifest."""
     try:
-        doc = json.loads((root / "profile.jsonld").read_text(encoding="utf-8"))
+        doc = json.loads(folder.read(PROFILE_DOCUMENT) or b"null")
     except (OSError, ValueError):
         return {}
     if not isinstance(doc, dict):
@@ -251,17 +285,19 @@ def build_manifest(profile_dir: str | Path) -> tuple[list[ArtifactRef], list[Art
     An ``inputsDigest`` already recorded in ``profile.jsonld`` is carried over
     for every file whose ``sha256`` still matches.
     """
-    root = Path(profile_dir)
-    subjects = _present_parts(root, _SUBJECT_SPECS)
-    parts = _present_parts(root, _PART_SPECS)
-    for dir_spec in _DIR_SPECS:
-        parts.extend(_dir_parts(root, dir_spec))
-    parts.extend(_present_parts(root, _INDEX_SPECS))
-    parts.extend(_cache_parts(root))
+    from ..profile.folder import ProfileFolder
 
-    recorded = _recorded_digests(root)
-    parts = [_carry_digest(_stamp(p, root), recorded) for p in parts]
-    subjects = [_carry_digest(_stamp(s, root), recorded) for s in subjects]
+    folder = ProfileFolder(profile_dir)
+    files = folder.files()
+    subjects = _present_parts(files, _SUBJECT_SPECS)
+    parts = _present_parts(files, _PART_SPECS)
+    for dir_spec in _DIR_SPECS:
+        parts.extend(_dir_parts(files, dir_spec))
+    parts.extend(_present_parts(files, _INDEX_SPECS))
+
+    recorded = _recorded_digests(folder)
+    parts = [_carry_digest(_stamp(p, folder), recorded) for p in parts]
+    subjects = [_carry_digest(_stamp(s, folder), recorded) for s in subjects]
     return parts, subjects
 
 
@@ -282,10 +318,10 @@ def manifest_drift(profile_dir: str | Path, recorded: list[ArtifactRef]) -> dict
 
 
 __all__ = [
-    "PUBLISHED_CACHE",
     "SUBJECT_ROLES",
     "TEXT_FORMATS",
     "build_manifest",
+    "flat_index_paths",
     "is_text_artifact",
     "manifest_drift",
 ]

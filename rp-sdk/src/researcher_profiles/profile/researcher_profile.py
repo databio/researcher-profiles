@@ -48,8 +48,10 @@ rather than role-play an empty persona. The HTTP layer maps that to a 409.
 import json
 import logging
 import os
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -63,25 +65,32 @@ from ..errors import (
     ProfileWriteError,
 )
 from ..schema import (
+    CLINICAL_EXPERTISE_URL,
+    NOT_INTERESTED_PAPERS_MAX,
+    NOT_INTERESTED_PAPERS_URL,
+    PRIVATE_DOCUMENTS_MAX,
+    PRIVATE_DOCUMENTS_URL,
     SEED_PAPERS_MAX,
+    SEED_PAPERS_URL,
     ArtifactRef,
     GrantRecord,
+    NotInterestedPaperRecord,
     PaperRecord,
+    PrivateDocumentRecord,
     ProfileDocument,
     SeedPaperRecord,
     TrialRecord,
     orcid_of,
 )
 from ..schema.jsonld import canonical_dumps
-from .storage import (
-    CLINICAL_EXPERTISE_URL,
-    SEED_PAPERS_URL,
-    ArtifactStorage,
-    DirectoryArtifactStorage,
-)
+from ..utils.paths import REBUILT_DERIVED_CACHES, drop_derived_caches
+from ..work_keys import work_ids
+from .private_text import INDEX_NAME, drop_stale_private_text
+from .storage import ArtifactStorage, DirectoryArtifactStorage
 from .write_unit import WriteContext, WriteHook, WriteUnit
 
 __all__ = [
+    "ListedPaperChanges",
     "ResearcherProfile",
     "UNSET",
 ]
@@ -89,6 +98,41 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 UNSET: Any = object()
+
+
+@dataclass(frozen=True)
+class ListedPaperChanges:
+    """What one add to the seed list or the not-interested list did."""
+
+    #: The records now on the list, in request order.
+    added: list[Any] = field(default_factory=list)
+    #: ``(record, reason)`` for each record left out.
+    skipped: list[tuple[Any, str]] = field(default_factory=list)
+    #: Ids of the entries taken off the other list: the same works.
+    moved: list[str] = field(default_factory=list)
+    #: Ids the cap dropped, oldest first. The seed list refuses instead.
+    evicted: list[str] = field(default_factory=list)
+
+
+def _work_keys(records: Iterable[Any]) -> set[str]:
+    """Every strong id (:func:`~researcher_profiles.work_keys.work_ids`) ``records`` carry."""
+    return {key for rec in records for key in work_ids(rec)}
+
+
+def _split_same_works(entries: Iterable[Any], records: Iterable[Any]) -> tuple[list, list]:
+    """``entries`` as ``(not in records, in records)``: the same work under any strong id."""
+    keys = _work_keys(records)
+    kept: list[Any] = []
+    same: list[Any] = []
+    for entry in entries:
+        (kept if keys.isdisjoint(work_ids(entry)) else same).append(entry)
+    return kept, same
+
+
+def _added_order(entry: NotInterestedPaperRecord) -> datetime:
+    """``added_at`` as a comparable instant: undated first, a naive time read as UTC."""
+    at = entry.added_at or datetime.min
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
 
 
 class ResearcherProfile:
@@ -121,6 +165,8 @@ class ResearcherProfile:
         self._grants: Any = UNSET
         self._trials: Any = UNSET
         self._seed_papers: Any = UNSET
+        self._not_interested_papers: Any = UNSET
+        self._private_documents: Any = UNSET
         self._citations: Any = UNSET
         self._summaries: Any = UNSET
 
@@ -289,7 +335,7 @@ class ResearcherProfile:
             raise CapabilityUnavailableError(
                 f"{what} needs a local profile directory; this profile is backed "
                 f"by {self.locate()}. Export it to a directory "
-                "(SqlProfileStore.export_directory / `rp db pull`, or "
+                "(SqlProfileStore.export_folder / `rp db pull`, or "
                 "client.install_profile) and load that with "
                 "ResearcherProfile.from_files"
             )
@@ -511,6 +557,26 @@ class ResearcherProfile:
         nothing that lists or synthesizes the person's own work.
         """
         return self._cached("_seed_papers", self._storage.load_seed_papers)
+
+    @property
+    def not_interested_papers(self) -> list[NotInterestedPaperRecord]:
+        """Papers the person marked off-topic; empty when absent.
+
+        From ``sources/not_interested_papers.jsonld``. They may push similar
+        papers down and nothing else: never indexed, never in the centroid,
+        never a work, never a reason to raise a score or start a search.
+        """
+        return self._cached("_not_interested_papers", self._storage.load_not_interested_papers)
+
+    @property
+    def private_documents(self) -> list[PrivateDocumentRecord]:
+        """Summaries of the person's own unpublished documents; empty when absent.
+
+        From ``sources/private_documents.jsonld``. They shape the index and the
+        centroid and nothing else: never a work, never synthesized, never
+        returned by a search, and never part of a feed query.
+        """
+        return self._cached("_private_documents", self._storage.load_private_documents)
 
     @property
     def clinical_expertise(self) -> str:
@@ -760,10 +826,15 @@ class ResearcherProfile:
         value = self.soul if text is None else text
         self._persist_artifact("soul", value, self._storage.save_soul, "_soul")
 
-    def save_papers(self, papers: list[PaperRecord] | None = None) -> None:
-        """Persist the paper corpus; ``None`` persists what is in memory."""
+    def save_papers(self, papers: list[PaperRecord] | None = None, *, kind: str = "papers") -> None:
+        """Persist the paper corpus; ``None`` persists what is in memory.
+
+        ``kind`` names the write unit. Pass ``"paper_tags"`` when only
+        ``topics`` or ``mesh`` changed: neither is embedded, so a host hook that
+        re-embeds on ``"papers"`` can skip it.
+        """
         value = self.papers if papers is None else papers
-        self._persist_artifact("papers", value, self._storage.save_papers, "_papers")
+        self._persist_artifact(kind, value, self._storage.save_papers, "_papers")
 
     def save_grants(self, grants: list[GrantRecord] | None = None) -> None:
         """Persist the grant records; ``None`` persists what is in memory."""
@@ -781,58 +852,96 @@ class ResearcherProfile:
         Also records the ``seed_papers`` manifest entry in the document when it
         is missing (one write unit), so the part has a tier the owner can
         change and a push keeps it on every backend.
+
+        Writes the list as given. :meth:`add_seed_papers` is what keeps it
+        disjoint from the not-interested list.
         """
         value = self.seed_papers if seeds is None else seeds
-        prepared = self._with_manifest_entry(
-            SEED_PAPERS_URL, role="seed_papers", name="Interest seed papers"
-        )
-        with self.write_unit("seed_papers") as ctx:
-            self._storage.save_seed_papers(value)
+        self._persist_listed_papers(seeds=value, kind="seed_papers")
+
+    def save_not_interested_papers(
+        self, records: list[NotInterestedPaperRecord] | None = None
+    ) -> None:
+        """Persist the not-interested papers; ``None`` persists what is in memory.
+
+        Records its manifest entry and writes the list as given, like
+        :meth:`save_seed_papers`.
+        """
+        value = self.not_interested_papers if records is None else records
+        self._persist_listed_papers(not_interested=value, kind="not_interested_papers")
+
+    def _persist_listed_papers(
+        self,
+        *,
+        seeds: list[SeedPaperRecord] | None = None,
+        not_interested: list[NotInterestedPaperRecord] | None = None,
+        kind: str,
+    ) -> None:
+        """Persist the lists given and any manifest entry they lack, in one write unit.
+
+        ``None`` leaves that list alone.
+        """
+        entries: list[tuple[str, str, str]] = []
+        if seeds is not None:
+            entries.append((SEED_PAPERS_URL, "seed_papers", "Interest seed papers"))
+        if not_interested is not None:
+            entries.append(
+                (NOT_INTERESTED_PAPERS_URL, "not_interested_papers", "Not-interested papers")
+            )
+        prepared = self._with_manifest_entries(entries)
+        with self.write_unit(kind) as ctx:
+            if seeds is not None:
+                self._storage.save_seed_papers(seeds)
+            if not_interested is not None:
+                self._storage.save_not_interested_papers(not_interested)
             if prepared is not None:
                 self._write_document(*prepared)
             self._storage.refresh_derived(ctx)
             self._run_pre_commit_hooks(ctx)
-            self._writes.defer_cache_update("_seed_papers", value)
+            if seeds is not None:
+                self._writes.defer_cache_update("_seed_papers", seeds)
+            if not_interested is not None:
+                self._writes.defer_cache_update("_not_interested_papers", not_interested)
 
-    def _with_manifest_entry(
-        self, content_url: str, *, role: str, name: str
+    def _with_manifest_entries(
+        self, entries: Sequence[tuple[str, str, str]]
     ) -> tuple[dict, str, ProfileDocument] | None:
-        """The prepared document with a ``hasPart`` entry for ``content_url``, or ``None``.
+        """The prepared document with a ``hasPart`` entry for each collection, or ``None``.
 
-        ``None`` when the document already lists it.
+        ``entries`` are ``(content_url, role, name)``. ``None`` when the
+        document already lists them all.
         """
         md = self.metadata
-        if any(p.content_url == content_url for p in (*md.has_part, *md.subject_of)):
+        listed = {p.content_url for p in (*md.has_part, *md.subject_of)}
+        missing = [
+            ArtifactRef(
+                type_="Collection",
+                name=name,
+                encoding_format="application/ld+json",
+                content_url=content_url,
+                role=role,
+            )
+            for content_url, role, name in entries
+            if content_url not in listed
+        ]
+        if not missing:
             return None
-        entry = ArtifactRef(
-            type_="Collection",
-            name=name,
-            encoding_format="application/ld+json",
-            content_url=content_url,
-            role=role,
-        )
-        return self._prepare_document(md.model_copy(update={"has_part": [*md.has_part, entry]}))
+        return self._prepare_document(md.model_copy(update={"has_part": [*md.has_part, *missing]}))
 
-    def add_seed_papers(
-        self, records: list[SeedPaperRecord]
-    ) -> tuple[list[SeedPaperRecord], list[tuple[SeedPaperRecord, str]]]:
+    def add_seed_papers(self, records: Iterable[SeedPaperRecord]) -> ListedPaperChanges:
         """Append new seeds and persist them in one write unit.
 
-        Returns ``(added, skipped)``. Each skipped record carries its reason:
-        ``already_seed`` (same ``seed_id``, OpenAlex id or DOI as a seed),
-        ``already_authored`` (an authored paper has that OpenAlex id or DOI),
-        or ``over_cap`` (the list already holds :data:`SEED_PAPERS_MAX`).
-        Nothing is written when nothing is added.
+        A work is never on both lists, and the latest statement wins: adding a
+        seed takes the same work off the not-interested list, in the same write
+        (``moved``). Each skipped record carries its reason: ``already_seed``
+        (shares an OpenAlex id or DOI with a seed), ``already_authored`` (with
+        an authored paper), or ``over_cap`` (the list already holds
+        :data:`SEED_PAPERS_MAX`). A skipped record moves nothing, and nothing
+        is written when nothing is added.
         """
-        from ..work_keys import work_ids
-
         seeds = list(self.seed_papers)
-        seed_keys: set[str] = set()
-        for s in seeds:
-            seed_keys |= set(work_ids(s))
-        authored_keys: set[str] = set()
-        for p in self.papers:
-            authored_keys |= set(work_ids(p))
+        seed_keys = _work_keys(seeds)
+        authored_keys = _work_keys(self.papers)
 
         added: list[SeedPaperRecord] = []
         skipped: list[tuple[SeedPaperRecord, str]] = []
@@ -848,9 +957,15 @@ class ResearcherProfile:
                 seeds.append(rec)
                 seed_keys |= keys
                 added.append(rec)
-        if added:
-            self.save_seed_papers(seeds)
-        return added, skipped
+        if not added:
+            return ListedPaperChanges(skipped=skipped)
+        others, moved = _split_same_works(self.not_interested_papers, added)
+        self._persist_listed_papers(
+            seeds=seeds, not_interested=others if moved else None, kind="seed_papers"
+        )
+        return ListedPaperChanges(
+            added=added, skipped=skipped, moved=[rec.entry_id for rec in moved]
+        )
 
     def remove_seed_paper(self, seed_id: str) -> bool:
         """Drop one seed by :attr:`SeedPaperRecord.seed_id`. ``False`` when absent."""
@@ -859,6 +974,135 @@ class ResearcherProfile:
         if len(keep) == len(seeds):
             return False
         self.save_seed_papers(keep)
+        return True
+
+    def add_not_interested_papers(
+        self, records: Iterable[NotInterestedPaperRecord]
+    ) -> ListedPaperChanges:
+        """Append papers the person marked off-topic, in one write unit.
+
+        The same rule as :meth:`add_seed_papers`, the other way round: a seed
+        for the same work is removed (``moved``). So a write of kind
+        ``not_interested_papers`` can change the embedding index, though this
+        list is never in it. Skip reasons: ``already_listed`` and
+        ``already_authored``.
+
+        The list never refuses. Past :data:`NOT_INTERESTED_PAPERS_MAX` it drops
+        the oldest entries by ``added_at``, undated ones first (``evicted``). A
+        record with no ``added_at`` is stamped now, so a new one is not the
+        first to go. A record older than everything on a full list is itself
+        evicted, and is then not in ``added``.
+        """
+        entries = list(self.not_interested_papers)
+        entry_keys = _work_keys(entries)
+        authored_keys = _work_keys(self.papers)
+        now = datetime.now(timezone.utc)
+
+        added: list[NotInterestedPaperRecord] = []
+        skipped: list[tuple[NotInterestedPaperRecord, str]] = []
+        for rec in records:
+            keys = set(work_ids(rec))
+            if keys & authored_keys:
+                skipped.append((rec, "already_authored"))
+            elif keys & entry_keys:
+                skipped.append((rec, "already_listed"))
+            else:
+                if rec.added_at is None:
+                    rec = rec.model_copy(update={"added_at": now})
+                entries.append(rec)
+                entry_keys |= keys
+                added.append(rec)
+        if not added:
+            return ListedPaperChanges(skipped=skipped)
+        seeds, moved = _split_same_works(self.seed_papers, added)
+        n_over = max(0, len(entries) - NOT_INTERESTED_PAPERS_MAX)
+        evicted = [rec.entry_id for rec in sorted(entries, key=_added_order)[:n_over]]
+        self._persist_listed_papers(
+            seeds=seeds if moved else None,
+            not_interested=[rec for rec in entries if rec.entry_id not in evicted],
+            kind="not_interested_papers",
+        )
+        return ListedPaperChanges(
+            added=[rec for rec in added if rec.entry_id not in evicted],
+            skipped=skipped,
+            moved=[rec.seed_id for rec in moved],
+            evicted=evicted,
+        )
+
+    def remove_not_interested_paper(self, entry_id: str) -> bool:
+        """Drop one entry by :attr:`NotInterestedPaperRecord.entry_id`. ``False`` when absent."""
+        entries = list(self.not_interested_papers)
+        keep = [rec for rec in entries if rec.entry_id != entry_id]
+        if len(keep) == len(entries):
+            return False
+        self.save_not_interested_papers(keep)
+        return True
+
+    def save_private_documents(self, docs: list[PrivateDocumentRecord] | None = None) -> None:
+        """Persist the private documents; ``None`` persists what is in memory.
+
+        Records its manifest entry like :meth:`save_seed_papers`. The collection
+        model checks every record, the ids and the count, so a bad list is
+        refused here too. Text this write drops is also taken out of the
+        directory's index at once, not at its next build.
+        """
+        value = self.private_documents if docs is None else docs
+        prepared = self._with_manifest_entries(
+            [(PRIVATE_DOCUMENTS_URL, "private_documents", "Private documents")]
+        )
+        with self.write_unit("private_documents") as ctx:
+            self._storage.save_private_documents(value)
+            if prepared is not None:
+                self._write_document(*prepared)
+            self._storage.refresh_derived(ctx)
+            self._run_pre_commit_hooks(ctx)
+            self._writes.defer_cache_update("_private_documents", value)
+        self._forget_dropped_private_text()
+
+    def _forget_dropped_private_text(self) -> None:
+        """Take private text the collection no longer holds out of the directory's index.
+
+        An index this install cannot edit is deleted: it can be rebuilt, and it
+        holds text its owner removed.
+        """
+        directory = self.directory
+        if directory is None:
+            return
+        try:
+            drop_stale_private_text(directory, self.private_documents)
+        # Boundary: whatever the optional embedding stack raises, the text must go.
+        except Exception:  # noqa: BLE001
+            logger.warning(
+                "could not edit the index of %s; deleting it. Rebuild it with rp index",
+                self.slug,
+                exc_info=True,
+            )
+            drop_derived_caches(directory, (INDEX_NAME, *REBUILT_DERIVED_CACHES))
+
+    def add_private_document(self, rec: PrivateDocumentRecord) -> tuple[bool, str | None]:
+        """Append one private document: ``(added, reason it was not)``.
+
+        Refused with ``"over_cap"`` when the list already holds
+        :data:`PRIVATE_DOCUMENTS_MAX`, and with ``"duplicate"`` when the
+        ``doc_id`` is taken. A record with no ``added_at`` is stamped now.
+        """
+        docs = list(self.private_documents)
+        if any(d.doc_id == rec.doc_id for d in docs):
+            return False, "duplicate"
+        if len(docs) >= PRIVATE_DOCUMENTS_MAX:
+            return False, "over_cap"
+        if rec.added_at is None:
+            rec = rec.model_copy(update={"added_at": datetime.now(timezone.utc)})
+        self.save_private_documents([*docs, rec])
+        return True, None
+
+    def remove_private_document(self, doc_id: str) -> bool:
+        """Drop one private document by ``doc_id``. ``False`` when absent."""
+        docs = list(self.private_documents)
+        keep = [d for d in docs if d.doc_id != doc_id]
+        if len(keep) == len(docs):
+            return False
+        self.save_private_documents(keep)
         return True
 
     def save_clinical_expertise(self, text: str) -> None:
@@ -957,6 +1201,8 @@ class ResearcherProfile:
         self._grants = UNSET
         self._trials = UNSET
         self._seed_papers = UNSET
+        self._not_interested_papers = UNSET
+        self._private_documents = UNSET
         self._citations = UNSET
         self._summaries = UNSET
         backend_refresh = getattr(self._storage, "refresh", None)

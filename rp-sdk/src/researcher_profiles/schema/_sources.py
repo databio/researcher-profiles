@@ -1,10 +1,12 @@
 """Everything under ``sources/``: the JSON-LD ``Collection`` sidecars
-(``papers.jsonld``, ``grants.jsonld``, ``trials.jsonld``, ``seed_papers.jsonld``)
-with their records, and the markdown summary frontmatter.
+(``papers.jsonld``, ``grants.jsonld``, ``trials.jsonld``, ``seed_papers.jsonld``,
+``not_interested_papers.jsonld``, ``private_documents.jsonld``) with their
+records, and the markdown summary frontmatter.
 """
 
+import secrets
 from datetime import UTC, datetime
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, Self
 
 from pydantic import (
     AliasChoices,
@@ -16,6 +18,7 @@ from pydantic import (
     model_validator,
 )
 
+from ..text_artifact import text_artifact_problems
 from ._common import FORMAT_HINT, GYear, IdRef, OrganizationName, PeriodicalName, PersonList
 from ._identity import _slugify, normalize_doi
 from ._parts import ResearchOutput
@@ -24,6 +27,26 @@ from .jsonld import CONTEXT_URL, PROFILE_FORMAT_IRI, JsonLdModel
 # ---------------------------------------------------------------------------
 # sources/papers.jsonld
 # ---------------------------------------------------------------------------
+
+
+class MeshHeading(JsonLdModel):
+    """One MeSH descriptor a work is indexed with.
+
+    A work has one heading per descriptor. The indexer's qualifiers ("Breast
+    Neoplasms/epidemiology") are not kept.
+    """
+
+    #: The bare descriptor id (``D001943``). The term's IRI is accepted on input.
+    descriptor: str = Field(pattern=r"^(http://id\.nlm\.nih\.gov/mesh/)?D\d+$")
+    #: The label as the source gave it, which may be older than the pinned copy's.
+    name: str
+    #: Whether the descriptor is a major topic of the work.
+    major: bool = False
+
+    @field_validator("descriptor")
+    @classmethod
+    def _bare_descriptor(cls, v: str) -> str:
+        return v.rsplit("/", 1)[-1]
 
 
 class PaperRecord(ResearchOutput):
@@ -70,6 +93,9 @@ class PaperRecord(ResearchOutput):
     #: OpenAlex topic ids (``T…``) the work is tagged with, primary topic
     #: first, each once. What an inferred interest counts over.
     topics: list[str] = []
+    #: MeSH headings, one per descriptor, in source order. Empty means unknown
+    #: (not indexed yet, or not a MEDLINE journal), never "about nothing".
+    mesh: list[MeshHeading] = []
 
     # Authorship (researcher-profiles specific)
     author_position: str | None = None
@@ -374,17 +400,25 @@ class TrialsDocument(_CollectionDocument):
 
 
 # ---------------------------------------------------------------------------
-# sources/seed_papers.jsonld
+# sources/seed_papers.jsonld and sources/not_interested_papers.jsonld
 # ---------------------------------------------------------------------------
 
 #: Most interest seed papers one profile may hold. Adds beyond it are refused.
 SEED_PAPERS_MAX = 200
 
-#: Longest seed abstract kept, in characters. It is the embedding input only.
+#: Most not-interested papers one profile may hold. An add past it evicts the
+#: oldest entries: they accrue from clicks, and the recent ones matter most.
+NOT_INTERESTED_PAPERS_MAX = 500
+
+#: Longest listed-paper abstract kept, in characters. It is an embedding input only.
 SEED_ABSTRACT_MAX = 8000
 
 #: How a seed reached the list.
 SeedAddedVia = Literal["owner", "interview", "feed_upvote", "migration"]
+
+#: How a not-interested paper reached the list. ``feed_downvote`` is a downvote
+#: in a literature feed.
+NotInterestedAddedVia = Literal["owner", "feed_downvote", "migration"]
 
 
 def _bare_openalex_id(value: Any) -> str | None:
@@ -398,14 +432,32 @@ def _bare_openalex_id(value: Any) -> str | None:
     return tail[:1].upper() + tail[1:]
 
 
-class SeedPaperRecord(JsonLdModel):
-    """One interest seed paper: a work that defines what the person wants to study.
+def listed_paper_id(openalex_id: str | None, doi: str | None) -> str:
+    """A listed paper's identity within its list: the bare ``W…`` id, else ``doi:<doi>``.
 
-    Lives in ``sources/seed_papers.jsonld``. A seed asserts interest, never
-    authorship: it is deliberately **not** a :class:`PaperRecord`, carries no
-    authorship, full text, summary or citation fields, and never appears in
-    the publication list or the synthesized narrative. It feeds the interest
-    signal only (the embedding index, the centroid, feed ranking, matching).
+    Both arguments are already bare, as :class:`SeedPaperRecord` and
+    :class:`NotInterestedPaperRecord` store them. To ask whether two records are
+    the same work, compare :func:`researcher_profiles.work_keys.work_ids`.
+    """
+    return openalex_id or f"doi:{doi}"
+
+
+def listed_paper_id_from_node(node: dict[str, Any]) -> str | None:
+    """:func:`listed_paper_id` of a raw JSON node, or ``None`` when it has no id.
+
+    Accepts an OpenAlex IRI and a resolver-prefixed DOI, as the models do.
+    """
+    openalex_id = _bare_openalex_id(node.get("openalex_id"))
+    doi = normalize_doi(str(node.get("doi") or ""))
+    return listed_paper_id(openalex_id, doi) if openalex_id or doi else None
+
+
+class _ListedPaper(JsonLdModel):
+    """A work a person listed to say what they want to study, or do not.
+
+    Deliberately **not** a :class:`PaperRecord`: a listed paper never implies
+    authorship, so it carries no authorship, full text, summary or citation
+    fields. A subclass adds its own ``added_via``.
     """
 
     type_: str | None = Field(default="ScholarlyArticle", alias="@type")
@@ -420,20 +472,14 @@ class SeedPaperRecord(JsonLdModel):
     doi: str | None = None
     #: The embedding input, capped at :data:`SEED_ABSTRACT_MAX` characters.
     abstract: str | None = None
-    #: OpenAlex topic ids (``T…``), for the feed query.
+    #: OpenAlex topic ids (``T…``).
     topics: list[str] = []
     added_at: datetime | None = Field(default=None, alias="dateCreated")
-    added_via: SeedAddedVia = "owner"
 
     @property
     def title(self) -> str:
-        """The seed's ``name``."""
+        """The paper's ``name``."""
         return self.name
-
-    @property
-    def seed_id(self) -> str:
-        """Identity within the list: the bare OpenAlex id, else ``doi:<doi>``."""
-        return self.openalex_id or f"doi:{self.doi}"
 
     @field_validator("year", mode="before")
     @classmethod
@@ -469,14 +515,14 @@ class SeedPaperRecord(JsonLdModel):
         return v
 
     @model_validator(mode="after")
-    def _needs_an_identifier(self) -> "SeedPaperRecord":
+    def _needs_an_identifier(self) -> Self:
         if not (self.openalex_id or self.doi):
-            raise ValueError("a seed paper needs an OpenAlex id or a DOI")
+            raise ValueError("a listed paper needs an OpenAlex id or a DOI")
         return self
 
     @classmethod
-    def from_paper(cls, rec: PaperRecord, *, added_via: SeedAddedVia) -> "SeedPaperRecord":
-        """A seed carrying only ``rec``'s lightweight metadata, stamped now.
+    def from_paper(cls, rec: PaperRecord, *, added_via: str) -> Self:
+        """An entry carrying only ``rec``'s lightweight metadata, stamped now.
 
         Authorship, full text, summary and citation fields are dropped.
         """
@@ -512,6 +558,24 @@ class SeedPaperRecord(JsonLdModel):
         return data
 
 
+class SeedPaperRecord(_ListedPaper):
+    """One interest seed paper: a work that defines what the person wants to study.
+
+    Lives in ``sources/seed_papers.jsonld``. A seed asserts interest, never
+    authorship: it is deliberately **not** a :class:`PaperRecord`, carries no
+    authorship, full text, summary or citation fields, and never appears in
+    the publication list or the synthesized narrative. It feeds the interest
+    signal only (the embedding index, the centroid, feed ranking, matching).
+    """
+
+    added_via: SeedAddedVia = "owner"
+
+    @property
+    def seed_id(self) -> str:
+        """Identity within the list: the bare OpenAlex id, else ``doi:<doi>``."""
+        return listed_paper_id(self.openalex_id, self.doi)
+
+
 class SeedPapersDocument(_CollectionDocument):
     """Top-level model for ``sources/seed_papers.jsonld`` (a ``Collection``).
 
@@ -525,6 +589,147 @@ class SeedPapersDocument(_CollectionDocument):
     @property
     def seed_papers(self) -> list[SeedPaperRecord]:
         """Alias for :attr:`has_part`: the seeds in this collection."""
+        return self.has_part
+
+
+class NotInterestedPaperRecord(_ListedPaper):
+    """One paper the person marked off-topic: the negative counterpart of a seed.
+
+    Lives in ``sources/not_interested_papers.jsonld``. It may push similar
+    papers down. It never raises a score, never starts a search, and is never
+    chunked into the embedding index, so it never enters the centroid.
+    """
+
+    added_via: NotInterestedAddedVia = "owner"
+
+    @property
+    def entry_id(self) -> str:
+        """Identity within the list: the bare OpenAlex id, else ``doi:<doi>``."""
+        return listed_paper_id(self.openalex_id, self.doi)
+
+
+class NotInterestedPapersDocument(_CollectionDocument):
+    """Top-level model for ``sources/not_interested_papers.jsonld`` (a ``Collection``).
+
+    Optional, ``private`` by role default. Consumers must never list its
+    entries as the person's works, nor read their topics as declared
+    non-interests.
+    """
+
+    _FILE_LABEL: ClassVar[str] = "not_interested_papers.jsonld"
+    has_part: list[NotInterestedPaperRecord] = Field(default=[], alias="hasPart")
+
+    @property
+    def not_interested_papers(self) -> list[NotInterestedPaperRecord]:
+        """Alias for :attr:`has_part`: the papers in this collection."""
+        return self.has_part
+
+
+# ---------------------------------------------------------------------------
+# sources/private_documents.jsonld
+# ---------------------------------------------------------------------------
+
+#: Most private documents one profile may hold. Adds beyond it are refused.
+PRIVATE_DOCUMENTS_MAX = 50
+
+#: Shortest and longest summary, in characters. It is the embedding input.
+PRIVATE_DOCUMENT_TEXT_MIN = 200
+PRIVATE_DOCUMENT_TEXT_MAX = 6000
+
+#: Longest title, in characters.
+PRIVATE_DOCUMENT_TITLE_MAX = 300
+
+#: What the document is.
+PrivateDocumentKind = Literal["manuscript", "grant_application", "specific_aims", "thesis", "other"]
+
+#: How a private document reached the list.
+PrivateDocumentAddedVia = Literal["owner", "interview"]
+
+
+def new_private_doc_id() -> str:
+    """A random ``doc_id``: it may reach logs and audit rows, so it says nothing of the content."""
+    return "d" + secrets.token_hex(6)
+
+
+class PrivateDocumentRecord(JsonLdModel):
+    """One document the person supplied that nobody else may see, held as a summary.
+
+    Lives in ``sources/private_documents.jsonld``. A draft manuscript, a grant
+    application, an aims page: it describes their work but is not published, so
+    it asserts neither authorship nor publication. It shapes the profile vector
+    only: it is never a work, a passage, a search hit or match evidence.
+
+    Text out of bounds is refused, not cut as a seed's abstract is, so nobody
+    loses text without being told.
+    """
+
+    # An error here must never quote the text it refuses, and a copied record
+    # is checked again when a collection is built from it.
+    model_config = ConfigDict(hide_input_in_errors=True, revalidate_instances="always")
+
+    type_: str | None = Field(default="DigitalDocument", alias="@type")
+
+    doc_id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{2,63}$")
+    name: str = Field(
+        validation_alias=AliasChoices("name", "title"),
+        min_length=1,
+        max_length=PRIVATE_DOCUMENT_TITLE_MAX,
+    )
+    #: The summary: the embedding input, and never the full text.
+    abstract: str = Field(
+        min_length=PRIVATE_DOCUMENT_TEXT_MIN, max_length=PRIVATE_DOCUMENT_TEXT_MAX
+    )
+    kind: PrivateDocumentKind = "other"
+    added_at: datetime | None = Field(default=None, alias="dateCreated")
+    added_via: PrivateDocumentAddedVia = "owner"
+
+    @property
+    def title(self) -> str:
+        """The document's ``name``."""
+        return self.name
+
+    @field_validator("abstract")
+    @classmethod
+    def _readable_text(cls, v: str) -> str:
+        problems = text_artifact_problems(v)
+        if problems:
+            raise ValueError("not readable text: " + "; ".join(problems))
+        return v
+
+    @field_serializer("added_at", when_used="unless-none")
+    def _ser_added_at(self, v: datetime) -> str:
+        return v.isoformat()
+
+    def _jsonld_node(self, data: dict[str, Any]) -> dict[str, Any]:
+        data["@id"] = f"#private-document/{self.doc_id}"
+        return data
+
+
+class PrivateDocumentsDocument(_CollectionDocument):
+    """Top-level model for ``sources/private_documents.jsonld`` (a ``Collection``).
+
+    Optional, ``private`` by role default. Consumers must never list its
+    entries as the person's works, nor show one to a reader below its tier.
+    """
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    _FILE_LABEL: ClassVar[str] = "private_documents.jsonld"
+    has_part: list[PrivateDocumentRecord] = Field(
+        default=[], alias="hasPart", max_length=PRIVATE_DOCUMENTS_MAX
+    )
+
+    @model_validator(mode="after")
+    def _unique_ids(self) -> Self:
+        ids = [d.doc_id for d in self.has_part]
+        repeated = sorted({i for i in ids if ids.count(i) > 1})
+        if repeated:
+            raise ValueError(f"doc_id must be unique in the list; repeated: {repeated}")
+        return self
+
+    @property
+    def private_documents(self) -> list[PrivateDocumentRecord]:
+        """Alias for :attr:`has_part`: the documents in this collection."""
         return self.has_part
 
 

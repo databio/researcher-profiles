@@ -127,7 +127,7 @@ def profile_record(
     # and summary body just to count them) and the stored content hash.
     row = store.row_for(getattr(prof, "profile_id", None) or prof.slug)
     resolved = row.slug
-    sizes = sizes or SizeIndex(prof, viewer, store, resolved)
+    sizes = sizes or SizeIndex(prof, viewer)
     data = metadata_payload_dict(prof, viewer, proofs=proofs)
     for key in _MANIFEST_KEYS:
         data.pop(key, None)

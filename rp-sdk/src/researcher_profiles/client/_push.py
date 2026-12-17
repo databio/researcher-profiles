@@ -14,6 +14,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from ..profile.folder import ProfileFolder
+from ..schema import FLAT_INDEX_URL, PROFILE_DOCUMENT, ProfilePath
+from ..utils.paths import CACHE_DIRNAME, LEGACY_CACHE_DIRNAME
 from ._http import _server_base, auth_headers
 
 #: The diff groups a plan carries, in the order a reader wants them.
@@ -241,15 +244,6 @@ class PushResult:
     summary: Optional[dict] = None
 
 
-def _sha256(path: Path) -> str:
-    """The digest of a file, streamed: an index can run to tens of megabytes."""
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def _remote_manifest(http: Any, slug: str) -> tuple[bool, dict[str, dict]]:
     """``(exists, {contentUrl: manifest entry})`` for the server's copy.
 
@@ -290,33 +284,32 @@ def _server_capabilities(http: Any) -> dict:
     return body if isinstance(body, dict) else {}
 
 
-def _local_manifest_entries(src: Path) -> dict[str, dict]:
+def _local_document(src: ProfileFolder) -> dict:
+    """``profile.jsonld`` as written, unvalidated; ``{}`` when absent or broken."""
+    try:
+        doc = json.loads(src.read(PROFILE_DOCUMENT) or b"{}")
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def _local_manifest_entries(src: ProfileFolder) -> dict[str, dict]:
     """``contentUrl -> entry`` from the profile's own ``profile.jsonld`` manifest.
 
     This manifest, not the directory, becomes the server's index on commit.
     """
-    from ..api.upload import PROFILE_DOCUMENT
-
-    try:
-        doc = json.loads((src / PROFILE_DOCUMENT).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    doc = _local_document(src)
     entries = [e for slot in MANIFEST_SLOTS for e in (doc.get(slot) or [])]
     return {e["contentUrl"]: e for e in entries if isinstance(e, dict) and e.get("contentUrl")}
 
 
-def _retagged(src: Path, remote: dict[str, dict]) -> list[str]:
+def _retagged(src: ProfileFolder, remote: dict[str, dict]) -> list[str]:
     """Local manifest entries the server lacks or records differently, slot included.
 
     ``remote`` is :func:`_remote_manifest`'s map, whose entries carry the
     :data:`SERVER_ENTRY_LABELS`; they are compared without them.
     """
-    from ..api.upload import PROFILE_DOCUMENT
-
-    try:
-        doc = json.loads((src / PROFILE_DOCUMENT).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
+    doc = _local_document(src)
     out = []
     for slot in MANIFEST_SLOTS:
         for e in doc.get(slot) or []:
@@ -332,14 +325,13 @@ def _retagged(src: Path, remote: dict[str, dict]) -> list[str]:
     return sorted(out)
 
 
-def _local_stale_entries(src: Path) -> list[str]:
+def _local_stale_entries(src: ProfileFolder) -> list[str]:
     """Local manifest entries naming a file the directory does not have.
 
     The sign of a partial copy. ``cache/`` entries are excluded because
     ``push_profile`` refuses on them separately.
     """
     from ..schema.manifest import manifest_drift
-    from ..utils.paths import LEGACY_CACHE_DIRNAME
 
     try:
         from ..schema import ArtifactRef
@@ -348,7 +340,7 @@ def _local_stale_entries(src: Path) -> list[str]:
             ArtifactRef.model_validate({k: v for k, v in e.items() if k != "effective_visibility"})
             for e in _local_manifest_entries(src).values()
         ]
-        drift = manifest_drift(src, recorded)
+        drift = manifest_drift(src.root, recorded)
     # Boundary: an unreadable or malformed manifest is somebody else's error
     # message (``rp validate``); it must not turn a push into a traceback.
     except Exception:  # noqa: BLE001
@@ -367,7 +359,7 @@ def _by_role(paths: Sequence[str], roles: dict[str, str]) -> dict[str, list[str]
 
 def _plan_push(
     slug: str,
-    src: Path,
+    src: ProfileFolder,
     archive: Any,
     *,
     mode: str,
@@ -383,7 +375,9 @@ def _plan_push(
 
     Local digests are computed from the files, not read from
     ``profile.jsonld``, because the recorded manifest can be stale. A remote
-    entry with no digest counts as changed.
+    entry with no digest counts as changed. The flat index's vector and chunk
+    files have no entry of their own: ``embeddings/index.json`` stands for
+    them. An entry under ``.cache/`` is in no group, since no push carries one.
 
     The keep rule mirrors ``upload._keep_omitted`` exactly, mode for mode:
     ``merge`` keeps everything the archive omits, ``prune`` keeps none of it,
@@ -395,13 +389,19 @@ def _plan_push(
     Without it, the entry is gone and the file with it, so the same path is
     counted as ``removed``.
     """
-    from ..api.upload import PROFILE_DOCUMENT, WITHHELD_CLASSES
+    from ..api.upload import WITHHELD_CLASSES
 
     roles = {url: (e.get("role") or UNKNOWN_ROLE) for url, e in remote.items()}
     local_manifest = _local_manifest_entries(src)
     roles.update({url: (e.get("role") or UNKNOWN_ROLE) for url, e in local_manifest.items()})
 
-    local = {rel: _sha256(src / rel) for rel in archive.members if rel != PROFILE_DOCUMENT}
+    beside_the_index = {
+        p for p in archive.members if p.segments[0] == "embeddings" and p != FLAT_INDEX_URL
+    }
+    local = {
+        rel: hashlib.sha256(src.read(rel) or b"").hexdigest()
+        for rel in archive.members - beside_the_index - {PROFILE_DOCUMENT}
+    }
     added, changed, unchanged = [], [], []
     for rel, digest in local.items():
         entry = remote.get(rel)
@@ -420,8 +420,12 @@ def _plan_push(
         cls for cls, match in WITHHELD_CLASSES.items() if any(match(n) for n in archive.members)
     }
     removed, kept, respliced = [], [], []
-    for rel in remote:
-        if rel in local or rel == PROFILE_DOCUMENT:
+    for url in remote:
+        rel = ProfilePath.parse(url)
+        if rel is None:  # an older server's entry that no document may carry now
+            removed.append(url)
+            continue
+        if rel in local or rel == PROFILE_DOCUMENT or rel.segments[0] == CACHE_DIRNAME:
             continue
         if mode == "merge":
             survives = True
@@ -507,18 +511,16 @@ def push_profile(
     of raising.
 
     Returns a :class:`PushResult`: the plan, the mode, and the server's parsed
-    summary (``{slug, name, level, indexed, kept, spliced, manifest_counts,
-    mode}``), or ``None`` for a dry run. ``slug`` defaults to the directory
+    summary (``{slug, name, level, indexed, kept, dropped, spliced,
+    manifest_counts, mode}``), or ``None`` for a dry run. ``slug`` defaults to the directory
     name; ``token`` falls back to the ``RESEARCHER_PROFILES_TOKEN`` env var.
     """
     import httpx
 
-    from ..api.upload import PROFILE_DOCUMENT, build_profile_archive
-    from ..utils.paths import CACHE_DIRNAME, LEGACY_CACHE_DIRNAME
+    from ..api.upload import build_profile_archive
 
     src = Path(profile_dir).expanduser().resolve()
-    if not (src / PROFILE_DOCUMENT).is_file():
-        raise FileNotFoundError(f"not a profile directory (no {PROFILE_DOCUMENT}): {src}")
+    folder = ProfileFolder(src)
     slug = slug or src.name
     mode = mode or ("merge" if only else "replace")
     base_url = _server_base(base_url)
@@ -537,7 +539,7 @@ def push_profile(
 
     # Stale entries mean a partial copy, which would re-index the server from
     # an incomplete directory. With ``only`` the local manifest never travels.
-    stale = _local_stale_entries(src)
+    stale = _local_stale_entries(folder)
     if stale and not only:
         raise PushRefused(
             f"{len(stale)} manifest entry(ies) name files missing here; "
@@ -584,7 +586,7 @@ def push_profile(
             )
         plan = _plan_push(
             slug,
-            src,
+            folder,
             archive,
             mode=mode,
             exists=exists,

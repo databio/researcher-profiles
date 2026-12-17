@@ -6,7 +6,7 @@ import logging
 import tempfile
 from pathlib import Path
 
-from fastapi import Depends, HTTPException, Request, Response
+from fastapi import BackgroundTasks, Depends, HTTPException, Request, Response
 from pydantic import ValidationError
 
 from ...errors import Invalid, NotFound, ProfileWriteError
@@ -14,6 +14,7 @@ from ...models.api import (
     CapabilitiesResponse,
     PushResponse,
 )
+from ...profile.folder import ProfileFolder
 from ...schema import (
     ProfileDocument,
     mint_local_rid,
@@ -64,6 +65,7 @@ def capabilities() -> CapabilitiesResponse:
 async def put_profile(
     slug: str,
     request: Request,
+    background: BackgroundTasks,
     store: ProfileStore = Depends(get_store),
 ) -> PushResponse:
     """Upload (create or replace) a profile.
@@ -84,7 +86,16 @@ async def put_profile(
     ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
     if ctype == "application/json":
         return await _put_profile_json(slug, request, store)
-    return await _put_profile_tarball(slug, request, store)
+    response = await _put_profile_tarball(slug, request, store)
+    if getattr(request.app.state, "refresh_vectors_on_push", False):
+        background.add_task(_refresh_vectors, request, response.slug, store)
+    return response
+
+
+def _refresh_vectors(request: Request, slug: str, store: ProfileStore) -> None:
+    """Rebuild a pushed profile's vectors once the answer is sent."""
+    if store.refresh_vectors(slug):
+        get_service(request).invalidate(slug)
 
 
 def _push_gate(request: Request, slug: str, rid: str) -> None:
@@ -234,6 +245,7 @@ async def _put_profile_tarball(
         level=result.level,
         indexed=result.indexed,
         kept=result.kept,
+        dropped=result.dropped,
         spliced=result.spliced,
         manifest_counts=result.manifest_counts,
         mode=result.mode,
@@ -271,12 +283,11 @@ def get_profile_archive(
     root = store.root
     try:
         if root is not None:
-            data = build_viewer_archive(root / slug, viewer=viewer)
+            data = build_viewer_archive(ProfileFolder(root / slug), viewer=viewer)
         else:
             # No directory store: stage one in scratch space.
             with tempfile.TemporaryDirectory(prefix="rp-archive-") as tmp:
-                staged = store.export_directory(slug, Path(tmp) / slug)
-                data = build_viewer_archive(staged, viewer=viewer)
+                data = build_viewer_archive(store.export_folder(slug, Path(tmp)), viewer=viewer)
     except FileNotFoundError as e:
         raise NotFound(str(e)) from e
     # Transfer-integrity digest only, not a security control; TLS and signing cover tampering.

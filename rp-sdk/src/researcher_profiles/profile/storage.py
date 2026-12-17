@@ -34,34 +34,40 @@ from pydantic import ValidationError
 from ..build_state import BuildState
 from ..errors import CapabilityUnavailableError, ProfileLoadError, ProfileWriteError
 from ..schema import (
+    CITATIONS_URL,
+    EXPERTISE_URL,
+    GRANTS_URL,
+    NOT_INTERESTED_PAPERS_URL,
+    PAPERS_URL,
+    PRIVATE_DOCUMENTS_URL,
+    PROFILE_DOCUMENT,
+    SEED_PAPERS_URL,
+    SOUL_URL,
+    SUMMARY_SUFFIX,
+    TRIALS_URL,
     ArtifactRef,
     GrantRecord,
     GrantsDocument,
+    NotInterestedPaperRecord,
+    NotInterestedPapersDocument,
     PaperRecord,
     PapersDocument,
+    PrivateDocumentRecord,
+    PrivateDocumentsDocument,
     ProfileDocument,
+    ProfilePath,
     SeedPaperRecord,
     SeedPapersDocument,
     TrialRecord,
     TrialsDocument,
+    summary_path,
 )
-from ..schema.jsonld import canonical_dumps, read_jsonld
+from ..schema.jsonld import canonical_dumps
+from .folder import ProfileFolder
 from .write_unit import WriteContext
 
 if TYPE_CHECKING:  # pragma: no cover
     from . import ResearcherProfile
-
-#: The filename suffix a paper summary body carries on disk.
-SUMMARY_SUFFIX = ".summary.md"
-
-PAPERS_URL = "sources/papers.jsonld"
-GRANTS_URL = "sources/grants.jsonld"
-TRIALS_URL = "sources/trials.jsonld"
-SEED_PAPERS_URL = "sources/seed_papers.jsonld"
-SOUL_URL = "personality/SOUL.md"
-EXPERTISE_URL = "personality/expertise.md"
-CLINICAL_EXPERTISE_URL = "personality/clinical_expertise.md"
-CITATIONS_URL = "sources/citations.json"
 
 
 def persistable_document(document: dict, *, where: str = "") -> dict:
@@ -240,7 +246,7 @@ class ArtifactStorage(abc.ABC):
     @abc.abstractmethod
     def write_artifact(
         self,
-        content_url: str,
+        content_url: ProfilePath,
         text: str,
         *,
         role: str,
@@ -258,7 +264,7 @@ class ArtifactStorage(abc.ABC):
         """
 
     @abc.abstractmethod
-    def delete_artifact(self, content_url: str) -> None:
+    def delete_artifact(self, content_url: ProfilePath) -> None:
         """Delete one artifact and its manifest entry; an absent one is not an error.
 
         For artifacts with no named delete (summaries have ``delete_summary``,
@@ -319,6 +325,66 @@ class ArtifactStorage(abc.ABC):
             encoding_format="application/ld+json",
         )
 
+    def load_not_interested_papers(self) -> list[NotInterestedPaperRecord]:
+        """Read ``sources/not_interested_papers.jsonld``; empty when absent."""
+        url = NOT_INTERESTED_PAPERS_URL
+        raw = self.artifact_text(url)
+        if raw is None:
+            return []
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as e:
+            raise ProfileLoadError(self.locate(url), f"JSON parse error: {e}", e) from e
+        try:
+            return NotInterestedPapersDocument.model_validate(data or {}).has_part
+        except (ValidationError, ValueError) as e:
+            raise ProfileLoadError(self.locate(url), f"schema error: {e}", e) from e
+
+    def save_not_interested_papers(self, records: list[NotInterestedPaperRecord]) -> None:
+        """Write ``sources/not_interested_papers.jsonld`` from ``records``.
+
+        An empty list writes an empty collection, for the reason
+        :meth:`save_seed_papers` does.
+        """
+        doc = NotInterestedPapersDocument(about=self._collection_about(), has_part=records)
+        self.write_artifact(
+            NOT_INTERESTED_PAPERS_URL,
+            canonical_dumps(doc.model_dump(mode="json")),
+            role="not_interested_papers",
+            name="Not-interested papers",
+            encoding_format="application/ld+json",
+        )
+
+    def load_private_documents(self) -> list[PrivateDocumentRecord]:
+        """Read ``sources/private_documents.jsonld``; empty when absent."""
+        url = PRIVATE_DOCUMENTS_URL
+        raw = self.artifact_text(url)
+        if raw is None:
+            return []
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as e:
+            raise ProfileLoadError(self.locate(url), f"JSON parse error: {e}", e) from e
+        try:
+            return PrivateDocumentsDocument.model_validate(data or {}).has_part
+        except (ValidationError, ValueError) as e:
+            raise ProfileLoadError(self.locate(url), f"schema error: {e}", e) from e
+
+    def save_private_documents(self, docs: list[PrivateDocumentRecord]) -> None:
+        """Write ``sources/private_documents.jsonld`` from ``docs``.
+
+        An empty list writes an empty collection, for the reason
+        :meth:`save_seed_papers` does.
+        """
+        doc = PrivateDocumentsDocument(about=self._collection_about(), has_part=docs)
+        self.write_artifact(
+            PRIVATE_DOCUMENTS_URL,
+            canonical_dumps(doc.model_dump(mode="json")),
+            role="private_documents",
+            name="Private documents",
+            encoding_format="application/ld+json",
+        )
+
     def _collection_about(self) -> str | None:
         """The ``@id`` a collection envelope points ``about`` at, if readable.
 
@@ -361,10 +427,27 @@ class ArtifactStorage(abc.ABC):
         staleness signal. Derived, so there is no writer.
         """
 
+    def _summary_path(self, paper_id: str) -> ProfilePath:
+        """The address one paper's summary is written to."""
+        path = summary_path(paper_id)
+        if path is None:
+            raise ProfileWriteError(
+                self.locate("sources", "summaries"),
+                f"paper_id {paper_id!r} cannot be used as a summary filename",
+            )
+        return path
+
     # Raw bodies
 
     @abc.abstractmethod
-    def artifact_text(self, content_url: str) -> str | None:
+    def held(self) -> Mapping[ProfilePath, int | None]:
+        """Each file the backend holds bytes for, with its size (``None`` when unknown).
+
+        A manifest entry whose path is not here has no content.
+        """
+
+    @abc.abstractmethod
+    def artifact_text(self, content_url: ProfilePath) -> str | None:
         """One manifest artifact's body as text, verbatim, or ``None``.
 
         Verbatim matters: ``read_bytes().decode()``, never ``read_text()``.
@@ -373,10 +456,10 @@ class ArtifactStorage(abc.ABC):
         """
 
     @abc.abstractmethod
-    def artifact_bytes(self, content_url: str) -> bytes | None: ...
+    def artifact_bytes(self, content_url: ProfilePath) -> bytes | None: ...
 
     @abc.abstractmethod
-    def collection_envelope(self, content_url: str) -> dict:
+    def collection_envelope(self, content_url: ProfilePath) -> dict:
         """A collection node (papers/grants .jsonld) minus ``hasPart``."""
 
     # Manifest
@@ -453,7 +536,7 @@ class ReadOnlyArtifactStorage(ArtifactStorage):
 
     def write_artifact(
         self,
-        content_url: str,
+        content_url: ProfilePath,
         text: str,  # noqa: ARG002
         *,
         role: str,  # noqa: ARG002
@@ -463,7 +546,7 @@ class ReadOnlyArtifactStorage(ArtifactStorage):
     ) -> None:
         self._writes_unsupported(content_url)
 
-    def delete_artifact(self, content_url: str) -> None:
+    def delete_artifact(self, content_url: ProfilePath) -> None:
         self._writes_unsupported(content_url)
 
     def save_citations(self, data: Any) -> None:  # noqa: ARG002
@@ -491,9 +574,17 @@ class ReadOnlyArtifactStorage(ArtifactStorage):
         """Build state is local-only; a published record never carries it."""
         return BuildState()
 
+    def held(self) -> Mapping[ProfilePath, int | None]:
+        """Every manifest entry, with its recorded size.
+
+        Not checked per file: a host that lists a file and 404s on it is
+        broken, not withholding.
+        """
+        return {p.content_url: p.bytes for parts in self.build_manifest() for p in parts}
+
 
 class DirectoryArtifactStorage(ArtifactStorage):
-    """A profile directory. The reference backend."""
+    """A profile directory. The reference backend. Every file goes through :class:`ProfileFolder`."""
 
     def __init__(self, path: str | os.PathLike):
         p = Path(path).expanduser().resolve()
@@ -501,20 +592,20 @@ class DirectoryArtifactStorage(ArtifactStorage):
             raise FileNotFoundError(f"profile dir does not exist: {p}")
         if not p.is_dir():
             raise NotADirectoryError(f"profile path is not a directory: {p}")
-        self._root = p
+        self._folder = ProfileFolder(p)
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
-        return f"DirectoryArtifactStorage({str(self._root)!r})"
+        return f"DirectoryArtifactStorage({str(self.directory)!r})"
 
     # Identity
 
     @property
     def key(self) -> str:
-        return f"file:{self._root}"
+        return f"file:{self.directory}"
 
     @property
     def slug(self) -> str:
-        return self._root.name
+        return self.directory.name
 
     @property
     def rid_hint(self) -> None:
@@ -522,14 +613,46 @@ class DirectoryArtifactStorage(ArtifactStorage):
 
     @property
     def directory(self) -> Path:
-        return self._root
+        return self._folder.root
 
     def locate(self, *parts: str) -> str:
-        return str(self._root.joinpath(*parts))
+        return "/".join((str(self.directory), *parts))
 
-    def _p(self, *parts: str) -> Path:
-        """Join a relative artifact name onto this profile's directory."""
-        return self._root.joinpath(*parts)
+    # One file
+
+    def _text(self, path: ProfilePath) -> str | None:
+        """One file's text, or ``None`` when the directory does not hold it."""
+        try:
+            raw = self._folder.read(path)
+            return None if raw is None else raw.decode("utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            raise ProfileLoadError(
+                self.locate(path), f"could not read {path.segments[-1]}: {e}", e
+            ) from e
+
+    def _json(self, path: ProfilePath) -> Any:
+        """One file's parsed JSON, or ``None`` when the directory does not hold it."""
+        raw = self._text(path)
+        try:
+            return None if raw is None else json.loads(raw)
+        except json.JSONDecodeError as e:
+            raise ProfileLoadError(self.locate(path), f"JSON parse error: {e}", e) from e
+
+    def _write(self, path: ProfilePath, text: str) -> None:
+        try:
+            self._folder.write(path, text.encode("utf-8"))
+        except OSError as e:
+            raise ProfileWriteError(
+                self.locate(path), f"could not write {path.segments[-1]}: {e}", e
+            ) from e
+
+    def _delete(self, path: ProfilePath) -> None:
+        try:
+            self._folder.delete(path)
+        except OSError as e:
+            raise ProfileWriteError(
+                self.locate(path), f"could not delete {path.segments[-1]}: {e}", e
+            ) from e
 
     # The profile document
 
@@ -537,32 +660,23 @@ class DirectoryArtifactStorage(ArtifactStorage):
         """The serialized document on disk; ``{}`` when absent or unreadable."""
         from ..utils.date_modified import read_published_document
 
-        return read_published_document(self._root)
+        return read_published_document(self.directory)
 
     def load_document(self) -> ProfileDocument:
         """Read and validate ``profile.jsonld``."""
-        path = self._p("profile.jsonld")
+        if self._folder.stat(PROFILE_DOCUMENT) is None:
+            raise ProfileLoadError(
+                self.locate(PROFILE_DOCUMENT), "could not read profile.jsonld: no such file"
+            )
         try:
-            raw = path.read_text(encoding="utf-8")
-        except OSError as e:
-            raise ProfileLoadError(path, f"could not read profile.jsonld: {e}", e) from e
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError as e:
-            raise ProfileLoadError(path, f"JSON parse error: {e}", e) from e
-        try:
-            return ProfileDocument.model_validate(data or {})
+            return ProfileDocument.model_validate(self._json(PROFILE_DOCUMENT) or {})
         except ValidationError as e:
-            raise ProfileLoadError(path, f"schema error: {e}", e) from e
+            raise ProfileLoadError(self.locate(PROFILE_DOCUMENT), f"schema error: {e}", e) from e
 
     def save_document(self, data: Mapping[str, Any]) -> None:
         """Persist the already stamped and validated profile document."""
-        path = self._p("profile.jsonld")
-        data = persistable_document(dict(data), where=str(path))
-        try:
-            path.write_text(canonical_dumps(data), encoding="utf-8")
-        except OSError as e:
-            raise ProfileWriteError(path, f"could not write profile.jsonld: {e}", e) from e
+        data = persistable_document(dict(data), where=self.locate(PROFILE_DOCUMENT))
+        self._write(PROFILE_DOCUMENT, canonical_dumps(data))
 
     def content_hash(self) -> str:
         """Recomputed on every call.
@@ -579,38 +693,16 @@ class DirectoryArtifactStorage(ArtifactStorage):
     # Persona documents
 
     def load_expertise(self) -> str:
-        path = self._p("personality", "expertise.md")
-        if not path.is_file():
-            return ""
-        try:
-            return path.read_text(encoding="utf-8")
-        except OSError as e:
-            raise ProfileLoadError(path, f"could not read expertise.md: {e}", e) from e
+        return self._text(EXPERTISE_URL) or ""
 
     def save_expertise(self, text: str) -> None:
-        path = self._p("personality", "expertise.md")
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-        except OSError as e:
-            raise ProfileWriteError(path, f"could not write expertise.md: {e}", e) from e
+        self._write(EXPERTISE_URL, text)
 
     def load_soul(self) -> str:
-        path = self._p("personality", "SOUL.md")
-        if not path.is_file():
-            return ""
-        try:
-            return path.read_text(encoding="utf-8")
-        except OSError as e:
-            raise ProfileLoadError(path, f"could not read SOUL.md: {e}", e) from e
+        return self._text(SOUL_URL) or ""
 
     def save_soul(self, text: str) -> None:
-        path = self._p("personality", "SOUL.md")
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-        except OSError as e:
-            raise ProfileWriteError(path, f"could not write SOUL.md: {e}", e) from e
+        self._write(SOUL_URL, text)
 
     # Collections
 
@@ -618,61 +710,33 @@ class DirectoryArtifactStorage(ArtifactStorage):
         """The ``@id`` a collection envelope points ``about`` at."""
         return self.load_document().id_
 
-    def load_papers(self) -> list[PaperRecord]:
-        """Read ``sources/papers.jsonld``, unwrapping its ``hasPart`` array."""
-        path = self._p("sources", "papers.jsonld")
-        if not path.is_file():
+    def _load_collection(self, path: ProfilePath, model: Any) -> list:
+        """A collection file's ``hasPart`` records; empty when the file is absent."""
+        data = self._json(path)
+        if data is None:
             return []
         try:
-            data = read_jsonld(path)
-        except OSError as e:
-            raise ProfileLoadError(path, f"could not read papers.jsonld: {e}", e) from e
-        except json.JSONDecodeError as e:
-            raise ProfileLoadError(path, f"JSON parse error: {e}", e) from e
-        try:
-            return PapersDocument.model_validate(data or {}).has_part
+            return model.model_validate(data or {}).has_part
         except (ValidationError, ValueError) as e:
-            raise ProfileLoadError(path, f"schema error: {e}", e) from e
+            raise ProfileLoadError(self.locate(path), f"schema error: {e}", e) from e
+
+    def load_papers(self) -> list[PaperRecord]:
+        return self._load_collection(PAPERS_URL, PapersDocument)
 
     def save_papers(self, papers: list[PaperRecord]) -> None:
-        """Write ``sources/papers.jsonld`` from ``papers``."""
-        path = self._p("sources", "papers.jsonld")
         doc = PapersDocument(about=self._about(), has_part=papers)
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(canonical_dumps(doc.model_dump(mode="json")), encoding="utf-8")
-        except OSError as e:
-            raise ProfileWriteError(path, f"could not write papers.jsonld: {e}", e) from e
+        self._write(PAPERS_URL, canonical_dumps(doc.model_dump(mode="json")))
 
     def load_grants(self) -> list[GrantRecord]:
-        """Read ``sources/grants.jsonld``; empty when absent."""
-        path = self._p("sources", "grants.jsonld")
-        if not path.is_file():
-            return []
-        try:
-            data = read_jsonld(path)
-        except OSError as e:
-            raise ProfileLoadError(path, f"could not read grants.jsonld: {e}", e) from e
-        except json.JSONDecodeError as e:
-            raise ProfileLoadError(path, f"JSON parse error: {e}", e) from e
-        try:
-            return GrantsDocument.model_validate(data or {}).has_part
-        except (ValidationError, ValueError) as e:
-            raise ProfileLoadError(path, f"schema error: {e}", e) from e
+        return self._load_collection(GRANTS_URL, GrantsDocument)
 
     def save_grants(self, grants: list[GrantRecord]) -> None:
-        """Write ``sources/grants.jsonld`` from ``grants``."""
-        path = self._p("sources", "grants.jsonld")
         doc = GrantsDocument(about=self._about(), has_part=grants)
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(canonical_dumps(doc.model_dump(mode="json")), encoding="utf-8")
-        except OSError as e:
-            raise ProfileWriteError(path, f"could not write grants.jsonld: {e}", e) from e
+        self._write(GRANTS_URL, canonical_dumps(doc.model_dump(mode="json")))
 
     def write_artifact(
         self,
-        content_url: str,
+        content_url: ProfilePath,
         text: str,
         *,
         role: str,  # noqa: ARG002 - the manifest is a directory walk here
@@ -685,119 +749,62 @@ class DirectoryArtifactStorage(ArtifactStorage):
         The manifest comes from a directory walk, so the descriptive
         arguments are unused here.
         """
-        path = self._artifact_path(content_url)
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-        except OSError as e:
-            raise ProfileWriteError(path, f"could not write {content_url}: {e}", e) from e
+        self._write(content_url, text)
 
-    def _artifact_path(self, content_url: str) -> Path:
-        """The file a ``contentUrl`` names, refusing one that leaves the profile."""
-        parts = content_url.split("/")
-        if content_url.startswith("/") or any(p in ("", ".", "..") for p in parts):
-            raise ProfileWriteError(
-                self.locate(),
-                f"contentUrl {content_url!r} is not a relative path inside the profile",
-            )
-        return self._p(*parts)
-
-    def delete_artifact(self, content_url: str) -> None:
+    def delete_artifact(self, content_url: ProfilePath) -> None:
         """Remove one artifact file; the manifest is a directory walk, so that is all."""
-        path = self._artifact_path(content_url)
-        try:
-            path.unlink(missing_ok=True)
-        except OSError as e:
-            raise ProfileWriteError(path, f"could not delete {content_url}: {e}", e) from e
+        self._delete(content_url)
 
     # Citations and summaries
 
     def load_citations(self) -> Any:
-        path = self._p("sources", "citations.json")
-        if not path.is_file():
-            return None
-        try:
-            raw = path.read_text(encoding="utf-8")
-        except OSError as e:
-            raise ProfileLoadError(path, f"could not read citations.json: {e}", e) from e
-        try:
-            return json.loads(raw)
-        except json.JSONDecodeError as e:
-            raise ProfileLoadError(path, f"JSON parse error: {e}", e) from e
+        return self._json(CITATIONS_URL)
 
     def save_citations(self, data: Any) -> None:
         """Write ``sources/citations.json``; ``None`` deletes it."""
-        path = self._p("sources", "citations.json")
-        try:
-            if data is None:
-                path.unlink(missing_ok=True)
-                return
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        except OSError as e:
-            raise ProfileWriteError(path, f"could not write citations.json: {e}", e) from e
+        if data is None:
+            self._delete(CITATIONS_URL)
+        else:
+            self._write(CITATIONS_URL, json.dumps(data, indent=2))
 
     def load_summaries(self) -> Mapping[str, str]:
         """Return a mapping of summary-id -> markdown body.
 
-        Keys come from listing ``sources/summaries``; an absent directory is
-        an empty mapping. Bodies are read on first access.
+        Keys come from the files in ``sources/summaries``. Bodies are read on
+        first access.
         """
-        summaries_dir = self._p("sources", "summaries")
-        keys: list[str] = []
-        if summaries_dir.is_dir():
-            keys = [
-                f.name[: -len(SUMMARY_SUFFIX)]
-                for f in summaries_dir.iterdir()
-                if f.is_file() and f.name.endswith(SUMMARY_SUFFIX)
-            ]
+        paths = {
+            p.segments[-1][: -len(SUMMARY_SUFFIX)]: p
+            for p in self._folder.files()
+            if p.segments[:-1] == ("sources", "summaries") and p.endswith(SUMMARY_SUFFIX)
+        }
 
         def fetch(key: str) -> str:
-            path = summaries_dir / f"{key}{SUMMARY_SUFFIX}"
-            try:
-                return path.read_text(encoding="utf-8")
-            except OSError as e:
-                raise ProfileLoadError(path, f"could not read summary: {e}", e) from e
+            text = self._text(paths[key])
+            if text is None:
+                raise ProfileLoadError(self.locate(paths[key]), "could not read summary: gone")
+            return text
 
-        return LazySummaries(keys, fetch)
-
-    def _summary_path(self, paper_id: str) -> Path:
-        """The file a paper id names, refusing ids that would leave the
-        summaries directory."""
-        if not paper_id or paper_id in {".", ".."} or "/" in paper_id or "\\" in paper_id:
-            raise ProfileWriteError(
-                self._p("sources", "summaries"),
-                f"paper_id {paper_id!r} cannot be used as a summary filename",
-            )
-        return self._p("sources", "summaries", f"{paper_id}{SUMMARY_SUFFIX}")
+        return LazySummaries(paths, fetch)
 
     def save_summary(self, paper_id: str, text: str) -> None:
         """Write ``sources/summaries/<paper_id>.summary.md``."""
-        path = self._summary_path(paper_id)
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-        except OSError as e:
-            raise ProfileWriteError(path, f"could not write summary: {e}", e) from e
+        self._write(self._summary_path(paper_id), text)
 
     def delete_summary(self, paper_id: str) -> None:
         """Remove ``sources/summaries/<paper_id>.summary.md``; absent is fine."""
-        path = self._summary_path(paper_id)
-        try:
-            path.unlink(missing_ok=True)
-        except OSError as e:
-            raise ProfileWriteError(path, f"could not delete summary: {e}", e) from e
+        self._delete(self._summary_path(paper_id))
 
     # Build state
 
     def load_build_state(self) -> BuildState:
         """Read ``.build/<slug>/meta/build_state.json``; empty when absent."""
-        return BuildState.load(self._root)
+        return BuildState.load(self.directory)
 
     def save_build_state(self, state: BuildState) -> None:
         """Persist ``.build/<slug>/meta/build_state.json``."""
         try:
-            state.save(self._root)
+            state.save(self.directory)
         except OSError as e:
             raise ProfileWriteError(
                 self.locate(".build", "meta", "build_state.json"),
@@ -807,46 +814,38 @@ class DirectoryArtifactStorage(ArtifactStorage):
 
     # Raw bodies
 
-    def artifact_text(self, content_url: str) -> str | None:
+    def held(self) -> Mapping[ProfilePath, int]:
+        return self._folder.files()
+
+    def artifact_text(self, content_url: ProfilePath) -> str | None:
         """One artifact's body as text, verbatim (see the base class)."""
-        f = self._root / content_url
-        if not f.is_file():
-            return None
+        raw = self._folder.read(content_url)
         try:
-            return f.read_bytes().decode("utf-8")
-        except (OSError, UnicodeDecodeError):
+            return None if raw is None else raw.decode("utf-8")
+        except UnicodeDecodeError:
             return None
 
-    def artifact_bytes(self, content_url: str) -> bytes | None:
-        f = self._root / content_url
-        return f.read_bytes() if f.is_file() else None
+    def artifact_bytes(self, content_url: ProfilePath) -> bytes | None:
+        return self._folder.read(content_url)
 
-    def collection_envelope(self, content_url: str) -> dict:
+    def collection_envelope(self, content_url: ProfilePath) -> dict:
         """A collection node minus ``hasPart``, so a re-render is faithful."""
-        f = self._root / content_url
-        if f.is_file():
-            try:
-                data = json.loads(f.read_bytes().decode("utf-8"))
-            except (OSError, ValueError):
-                data = None
-            if isinstance(data, dict):
-                return {k: v for k, v in data.items() if k != "hasPart"}
-        about = self._about()
-        doc = (
-            PapersDocument(about=about, has_part=[])
-            if content_url == PAPERS_URL
-            else GrantsDocument(about=about, has_part=[])
-        )
-        dumped = doc.model_dump(mode="json")
-        return {k: v for k, v in dumped.items() if k != "hasPart"}
+        try:
+            data = self._json(content_url)
+        except ProfileLoadError:
+            data = None
+        if not isinstance(data, dict):
+            model = PapersDocument if content_url == PAPERS_URL else GrantsDocument
+            data = model(about=self._about(), has_part=[]).model_dump(mode="json")
+        return {k: v for k, v in data.items() if k != "hasPart"}
 
     # Manifest
 
     def build_manifest(self) -> tuple[list[ArtifactRef], list[ArtifactRef]]:
-        """Generate ``(hasPart, subjectOf)`` by walking the directory."""
+        """Generate ``(hasPart, subjectOf)`` from the files the directory holds."""
         from ..schema.manifest import build_manifest as _build
 
-        return _build(self._root)
+        return _build(self.directory)
 
     # Transaction
 
@@ -868,5 +867,4 @@ __all__ = [
     "LazySummaries",
     "ArtifactStorage",
     "ReadOnlyArtifactStorage",
-    "SUMMARY_SUFFIX",
 ]

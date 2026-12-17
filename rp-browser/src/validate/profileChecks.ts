@@ -11,7 +11,7 @@ import type { FetchOutcome } from "../net/fetchJson";
 import { fetchJson } from "../net/fetchJson";
 import { fetchBinary } from "../net/fetchBinary";
 import { getFix } from "./fixes";
-import { validateAgainstSchema, schemaIdForRole } from "./schemaValidation";
+import { isContentUrl, validateAgainstSchema, schemaIdForRole } from "./schemaValidation";
 import { TEXT_ARTIFACT_ROLES, textArtifactProblems } from "./textArtifact";
 import { orcidLoginChecks } from "./orcidLogin";
 
@@ -220,9 +220,29 @@ export async function profileChecks(
       : `Missing required manifest roles for level "${level}": ${missingRoles.join(", ")}`,
   });
 
+  // --- content-urls ---
+  // Every `contentUrl` is a plain relative path to a file of the profile. An
+  // error here and only a warning from the schema check above: `rp validate`
+  // fails it.
+  const badUrls = entries.map((e) => e.contentUrl).filter((u) => !isContentUrl(u));
+  add({
+    id: "content-urls",
+    title: "Artifact Paths",
+    severity: "error",
+    passed: badUrls.length === 0,
+    message:
+      badUrls.length === 0
+        ? "Every contentUrl is a plain relative path."
+        : `${badUrls.length} contentUrl(s) are not a plain relative path ` +
+          `(no ".", ".." or empty segment, no leading slash, no scheme): ${badUrls
+            .map((u) => JSON.stringify(u))
+            .join(", ")}.`,
+    evidence: badUrls.length > 0 ? badUrls.map(String).join(", ") : undefined,
+  });
+
   // --- artifact-reachable ---
-  // Every declared `contentUrl` must fetch. Templated (`{...}`) and absolute
-  // contentUrls are skipped: neither resolves under this profile's base.
+  // Every declared `contentUrl` must fetch. Templated (`{...}`) ones are
+  // skipped, and so are the ones the check above refuses.
   const unreachable: Array<{ role: string; href: string; detail: string }> = [];
   const mismatches: string[] = [];
   const fetchedJson: Array<{ role: string; data: unknown }> = [];
@@ -231,7 +251,7 @@ export async function profileChecks(
   let corsFix: CheckResult["fix"] | undefined;
   for (const entry of entries.slice(0, 40)) {
     const contentUrl = entry.contentUrl || "";
-    if (!contentUrl || contentUrl.includes("{") || /^https?:\/\//.test(contentUrl)) continue;
+    if (contentUrl.includes("{") || !isContentUrl(contentUrl)) continue;
 
     const href = new URL(contentUrl, base).href;
     const declaredBase = (entry.encodingFormat || "").split(";")[0].trim();

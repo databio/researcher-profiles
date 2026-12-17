@@ -7,6 +7,7 @@ push (``push_profile``) is tested in test_client.py.
 
 import functools
 import io
+import json
 import re
 import tarfile
 from pathlib import Path
@@ -16,10 +17,13 @@ import pytest
 from researcher_profiles.client import (
     push_profile,
 )
+from researcher_profiles.schema import SEED_PAPERS_URL, ProfilePath
 
 from .factories import (
     FIXTURE_DIR,
+    PRIVATE_TEXT,
     add_fulltext_pdf,
+    private_document,
     tar_names,
 )
 
@@ -124,7 +128,7 @@ class TestPush:
             (
                 OTHER,
                 lambda: _tar_of_members({"profile.jsonld": b"name: X\n", "../evil.txt": b"pwned"}),
-                "traversal",
+                "not a usable file name",
             ),
             (
                 OTHER,
@@ -133,7 +137,7 @@ class TestPush:
                 ),
                 None,
             ),
-            (OTHER, _tar_with_symlink, "link"),
+            (OTHER, _tar_with_symlink, "only plain files"),
             (OTHER, lambda: b"not a tarball", None),
         ],
         ids=[
@@ -536,7 +540,8 @@ class TestPushCopyrightBoundary:
 
 # The jane-doe fixture's extracted paper text, profile-relative.
 _JANE_FULLTEXT = ("sources/papers/doe2016example.md", "sources/papers/doe2019methods.md")
-_INDEX = ".cache/embeddings.sqlite"
+#: The flat search index: its own entry, and the two files it is read with.
+_INDEX = "embeddings/index.json"
 
 
 def _put_archive(http, payload: bytes, **params):
@@ -573,12 +578,16 @@ class TestPushKeepsWithheld:
         return root
 
     @pytest.fixture
-    def src(self, fixture_profile) -> Path:
-        """A local jane-doe carrying fulltext and a (fake) built index."""
+    def src(self, fixture_profile, fake_backend) -> Path:
+        """A local jane-doe carrying fulltext and a built index, both forms of it."""
+        from researcher_profiles.embeddings import build_index, write_flat_export
+        from researcher_profiles.store import FilesystemProfileStore
+
         src = fixture_profile(SLUG, drop_index=True)
-        cache = src / ".cache"
-        cache.mkdir(exist_ok=True)
-        (cache / "embeddings.sqlite").write_bytes(b"not really sqlite")
+        build_index(src)
+        write_flat_export(src)
+        # ``rp manifest --write``, as a build leaves the folder.
+        FilesystemProfileStore(src.parent).get(src.name).build_manifest(write=True)
         return src
 
     @pytest.fixture
@@ -589,6 +598,7 @@ class TestPushKeepsWithheld:
         payload = build_profile_archive(src, include_fulltext=True).data
         names = tar_names(payload)
         assert set(_JANE_FULLTEXT) <= names and _INDEX in names
+        assert not any(n.startswith(".cache/") for n in names)
         return payload
 
     @pytest.fixture
@@ -607,7 +617,7 @@ class TestPushKeepsWithheld:
 
         from researcher_profiles.api.upload import build_profile_archive
 
-        shutil.rmtree(src / ".cache")
+        shutil.rmtree(src / "embeddings")
         payload = build_profile_archive(src, include_fulltext=False).data
         names = tar_names(payload)
         assert not any(n.startswith("sources/papers/") for n in names)
@@ -625,14 +635,14 @@ class TestPushKeepsWithheld:
         second = _put_archive(http, bare_push)
         assert second.status_code == 200, second.text
         body = second.json()
-        assert body["kept"] == {"fulltext": len(_JANE_FULLTEXT), "index": 1}
+        assert body["kept"] == {"fulltext": len(_JANE_FULLTEXT), "index": 3}
         assert body["mode"] == "replace"
         assert body["indexed"] is True
 
         stored = empty_server_root / SLUG
         for rel in _JANE_FULLTEXT:
             assert (stored / rel).is_file()
-        assert (stored / _INDEX).read_bytes() == b"not really sqlite"
+        assert (stored / _INDEX).is_file()
         # The rest of the profile was replaced as before; no staging litter.
         assert (stored / "profile.jsonld").is_file()
         assert [p.name for p in empty_server_root.iterdir() if p.name.startswith(".upload-")] == []
@@ -667,11 +677,11 @@ class TestPushKeepsWithheld:
 
         # Push B carries one of the two fulltext files, and no index.
         (src / _JANE_FULLTEXT[1]).unlink()
-        shutil.rmtree(src / ".cache")
+        shutil.rmtree(src / "embeddings")
         partial = build_profile_archive(src, include_fulltext=True).data
         r = _put_archive(http, partial)
         assert r.status_code == 200, r.text
-        assert r.json()["kept"] == {"index": 1}
+        assert r.json()["kept"] == {"index": 3}
 
         stored = empty_server_root / SLUG
         assert (stored / _JANE_FULLTEXT[0]).is_file()
@@ -694,7 +704,7 @@ class TestPushKeepsWithheld:
         # classes under their own names, the rest under "other".
         assert set(body["kept"]) == {"fulltext", "index", "other"}
         assert body["kept"]["fulltext"] == len(_JANE_FULLTEXT)
-        assert body["kept"]["index"] == 1
+        assert body["kept"]["index"] == 3
         assert sum(body["kept"].values()) == len(live) - 2  # the two it carried
         assert _stored_files(empty_server_root) == live
 
@@ -731,15 +741,15 @@ class TestPushKeepsWithheld:
         http = make_api_client(store, accept_fulltext=True)
         assert _put_archive(http, full_push).status_code == 200
         for rel in _JANE_FULLTEXT:
-            assert store.artifact_bytes(SLUG, rel)
+            assert store.artifact_bytes(SLUG, ProfilePath(rel))
 
         r = _put_archive(http, bare_push)
         assert r.status_code == 200, r.text
-        # The SQL store holds no ``.cache/embeddings.sqlite`` (vectors are rows),
-        # so only the fulltext class has anything to carry over.
-        assert r.json()["kept"] == {"fulltext": len(_JANE_FULLTEXT)}
+        # The vectors live in rows; the export writes them as the flat form.
+        assert r.json()["kept"] == {"fulltext": len(_JANE_FULLTEXT), "index": 3}
+        assert r.json()["indexed"] is True
         for rel in _JANE_FULLTEXT:
-            assert store.artifact_bytes(SLUG, rel)
+            assert store.artifact_bytes(SLUG, ProfilePath(rel))
 
     def test_merge_keeps_the_live_files_in_a_sql_store(
         self, make_api_client, empty_sql_store, full_push, only_push
@@ -755,7 +765,7 @@ class TestPushKeepsWithheld:
         assert kept["fulltext"] == len(_JANE_FULLTEXT)
         assert kept["other"] > 0
         for rel in (*_JANE_FULLTEXT, "personality/SOUL.md"):
-            assert store.artifact_bytes(SLUG, rel)
+            assert store.artifact_bytes(SLUG, ProfilePath(rel))
 
     def test_a_plan_changes_nothing_until_the_folder_does(
         self, make_api_client, empty_sql_store, src
@@ -765,10 +775,6 @@ class TestPushKeepsWithheld:
         a file's bytes or a manifest entry change."""
         import json as _json
 
-        from researcher_profiles.store import FilesystemProfileStore
-
-        # ``rp manifest --write``, as a build leaves the folder.
-        FilesystemProfileStore(src.parent).get(src.name).build_manifest(write=True)
         push = functools.partial(
             push_profile, "http://testserver", src, client=make_api_client(empty_sql_store)
         )
@@ -863,7 +869,7 @@ class TestPushKeepsWithheld:
 
         if backend == "sql":
             for rel in _JANE_FULLTEXT:
-                assert target.artifact_bytes(SLUG, rel)
+                assert target.artifact_bytes(SLUG, ProfilePath(rel))
         else:
             for rel in _JANE_FULLTEXT:
                 assert (empty_server_root / SLUG / rel).is_file()
@@ -930,10 +936,13 @@ class TestPushKeepsWithheld:
         assert "manifest_splice" in body["features"]
 
 
-class TestPushKeepsSeedPapers:
-    """Owner-curated interest seeds live only on the server: a rebuild must not wipe them."""
+class TestPushKeepsTheOwnersLists:
+    """Seeds, not-interested papers and private documents live only on the server: a
+    rebuild must not wipe them."""
 
-    def test_replace_keeps_seeds_and_indexes_them_prune_drops_them(
+    KEPT = {"seed_papers": 1, "not_interested_papers": 1, "private_documents": 1}
+
+    def test_replace_keeps_every_list_and_indexes_the_rank_only_ones_prune_drops_them(
         self, make_api_client, fixture_profile, tmp_path, fake_backend
     ):
         import sqlite3
@@ -941,55 +950,460 @@ class TestPushKeepsSeedPapers:
         from researcher_profiles import ResearcherProfile
         from researcher_profiles.api.upload import build_profile_archive
         from researcher_profiles.embeddings import build_index
-        from researcher_profiles.schema import SeedPaperRecord
 
         src = fixture_profile(SLUG, drop_index=True)
         build_index(src, backend=fake_backend)
         server = tmp_path / "server"
         server.mkdir()
-        http = make_api_client(server)
+        http = make_api_client(server, refresh_vectors_on_push=True)
         assert _put_archive(http, build_profile_archive(src).data).status_code == 200
 
-        live = ResearcherProfile.from_files(server / SLUG)
-        live.save_seed_papers(
-            [SeedPaperRecord(title="Seed", openalex_id="W9", abstract="Chromatin seed.")]
-        )
+        self._fill_lists(ResearcherProfile.from_files(server / SLUG))
 
         r = _put_archive(http, build_profile_archive(src).data)
         assert r.status_code == 200, r.text
-        assert r.json()["kept"] == {"seed_papers": 1}
+        assert r.json()["kept"] == self.KEPT
         stored = server / SLUG
-        assert [s.seed_id for s in ResearcherProfile.from_files(stored).seed_papers] == ["W9"]
+        assert self._listed(ResearcherProfile.from_files(stored)) == (["W9"], ["W8"], ["d1a"])
         conn = sqlite3.connect(stored / ".cache" / "embeddings.sqlite")
-        seeds = conn.execute(
-            "SELECT source_id FROM chunks WHERE source_type = 'seed_abstract'"
+        rank_only = conn.execute(
+            "SELECT DISTINCT source_type, source_id FROM chunks"
+            " WHERE source_type IN ('seed_abstract', 'private_document') ORDER BY 1"
         ).fetchall()
+        unwanted = conn.execute("SELECT source_id FROM chunks WHERE source_id = 'W8'").fetchall()
         conn.close()
-        assert seeds == [("W9",)]
+        assert rank_only == [("private_document", "d1a"), ("seed_abstract", "W9")]
+        assert unwanted == []
 
         r = _put_archive(http, build_profile_archive(src).data, mode="prune")
         assert r.status_code == 200, r.text
         assert not (stored / "sources" / "seed_papers.jsonld").exists()
+        assert not (stored / "sources" / "not_interested_papers.jsonld").exists()
+        assert not (stored / "sources" / "private_documents.jsonld").exists()
 
-    def test_replace_keeps_seeds_in_a_sql_store(
+    @staticmethod
+    def _fill_lists(prof) -> None:
+        from researcher_profiles.schema import NotInterestedPaperRecord, SeedPaperRecord
+
+        prof.save_seed_papers(
+            [SeedPaperRecord(title="Seed", openalex_id="W9", abstract="Chromatin seed.")]
+        )
+        prof.save_not_interested_papers(
+            [NotInterestedPaperRecord(title="Unwanted", openalex_id="W8", abstract="Off topic.")]
+        )
+        prof.save_private_documents([private_document("d1a")])
+
+    @staticmethod
+    def _listed(prof) -> tuple[list[str], list[str], list[str]]:
+        return (
+            [s.seed_id for s in prof.seed_papers],
+            [e.entry_id for e in prof.not_interested_papers],
+            [d.doc_id for d in prof.private_documents],
+        )
+
+    def test_a_push_sends_private_documents_and_drops_the_ones_it_leaves_out(
+        self, make_api_client, fixture_profile, tmp_path, fake_backend
+    ):
+        """A push that removes a document also clears its text from the index the server keeps."""
+        from researcher_profiles import ResearcherProfile
+        from researcher_profiles.api.upload import build_profile_archive
+        from researcher_profiles.embeddings import build_index
+
+        src = fixture_profile(SLUG, drop_index=True)
+        prof = ResearcherProfile.from_files(src)
+        prof.save_private_documents([private_document("d1a"), private_document("d2b")])
+        build_index(src, backend=fake_backend)
+        server = tmp_path / "server"
+        server.mkdir()
+        http = make_api_client(server, refresh_vectors_on_push=True)
+        assert _put_archive(http, build_profile_archive(src).data).status_code == 200
+        stored = server / SLUG
+        assert b"zyxwvutin" in (stored / ".cache" / "embeddings.sqlite").read_bytes()
+
+        prof.save_private_documents([])
+        r = _put_archive(http, build_profile_archive(src).data)
+        assert r.status_code == 200, r.text
+        assert ResearcherProfile.from_files(stored).private_documents == []
+        assert b"zyxwvutin" not in (stored / ".cache" / "embeddings.sqlite").read_bytes()
+
+    def test_an_archive_with_a_bad_private_document_is_refused(
+        self, make_api_client, fixture_profile, tmp_path
+    ):
+        """Nothing after the push reads the file, so it would fail every later read instead."""
+        from researcher_profiles import ResearcherProfile
+        from researcher_profiles.api.upload import build_profile_archive
+
+        src = fixture_profile(SLUG, drop_index=True)
+        ResearcherProfile.from_files(src).save_private_documents([private_document()])
+        path = src / "sources" / "private_documents.jsonld"
+        path.write_text(path.read_text().replace(PRIVATE_TEXT, PRIVATE_TEXT[:90]))
+        server = tmp_path / "server"
+        server.mkdir()
+        http = make_api_client(server)
+        r = _put_archive(http, build_profile_archive(src).data)
+        assert r.status_code == 400, r.text
+        assert "abstract" in r.text and "zyxwvutin" not in r.text
+        assert http.get(f"/api/v1/profiles/{SLUG}").status_code == 404
+
+    def test_replace_keeps_every_list_in_a_sql_store(
         self, make_api_client, fixture_profile, empty_sql_store, fake_backend
     ):
         from researcher_profiles.api.upload import build_profile_archive
         from researcher_profiles.embeddings import build_index
-        from researcher_profiles.schema import SeedPaperRecord
 
         src = fixture_profile(SLUG, drop_index=True)
         build_index(src, backend=fake_backend)
         http = make_api_client(empty_sql_store)
         assert _put_archive(http, build_profile_archive(src).data).status_code == 200
-        empty_sql_store.get(SLUG).save_seed_papers(
-            [SeedPaperRecord(title="Seed", openalex_id="W9", abstract="Chromatin seed.")]
-        )
+        self._fill_lists(empty_sql_store.get(SLUG))
 
         r = _put_archive(http, build_profile_archive(src).data)
         assert r.status_code == 200, r.text
-        assert r.json()["kept"] == {"seed_papers": 1}
-        assert [s.seed_id for s in empty_sql_store.get(SLUG).seed_papers] == ["W9"]
+        assert r.json()["kept"] == self.KEPT
+        assert self._listed(empty_sql_store.get(SLUG)) == (["W9"], ["W8"], ["d1a"])
+
+    def test_a_paper_turned_down_on_the_server_stays_off_the_interest_list(
+        self, make_api_client, fixture_profile, any_store, fake_backend
+    ):
+        """A stale local copy still lists the seed and knows nothing of the owner's choice."""
+        import hashlib
+
+        from researcher_profiles import ResearcherProfile
+        from researcher_profiles.api.upload import build_profile_archive
+        from researcher_profiles.schema import NotInterestedPaperRecord, SeedPaperRecord
+
+        src = fixture_profile(SLUG, drop_index=True)
+        local = ResearcherProfile.from_files(src)
+        # The same work: listed by its DOI here, turned down by its OpenAlex id and DOI there.
+        local.save_seed_papers(
+            [
+                SeedPaperRecord(title="Was wanted", doi="10.1/Was"),
+                SeedPaperRecord(title="Still wanted", openalex_id="W2"),
+            ]
+        )
+        local.build_manifest(write=True)
+        http = make_api_client(any_store)
+        stale = build_profile_archive(src).data
+        assert _put_archive(http, stale).status_code == 200
+        any_store.get(SLUG).add_not_interested_papers(
+            [NotInterestedPaperRecord(title="Was wanted", openalex_id="W1", doi="10.1/was")]
+        )
+        for mode in ("replace", "merge"):
+            r = _put_archive(http, stale, mode=mode)
+            assert r.status_code == 200, r.text
+            any_store.evict(SLUG)
+            prof = any_store.get(SLUG)
+            assert self._listed(prof)[:2] == (["W2"], ["W1"]), mode
+            # The list was rewritten, so its manifest entry names the new bytes.
+            url = SEED_PAPERS_URL
+            entry = next(e for e in prof.manifest() if e.content_url == url)
+            stored = any_store.artifact_bytes(SLUG, url)
+            assert entry.sha256 == hashlib.sha256(stored).hexdigest(), mode
+
+    def test_a_kept_interest_paper_beats_an_archives_old_not_interested_list(
+        self, make_api_client, fixture_profile, any_store
+    ):
+        from researcher_profiles import ResearcherProfile
+        from researcher_profiles.api.upload import build_profile_archive
+        from researcher_profiles.schema import NotInterestedPaperRecord, SeedPaperRecord
+
+        src = fixture_profile(SLUG, drop_index=True)
+        local = ResearcherProfile.from_files(src)
+        local.save_not_interested_papers(
+            [NotInterestedPaperRecord(title=t, openalex_id=t) for t in ("W1", "W3")]
+        )
+        local.build_manifest(write=True)
+        http = make_api_client(any_store)
+        stale = build_profile_archive(src).data
+        assert _put_archive(http, stale).status_code == 200
+        any_store.get(SLUG).add_seed_papers([SeedPaperRecord(title="Back on", openalex_id="W1")])
+        assert _put_archive(http, stale).status_code == 200
+        any_store.evict(SLUG)
+        assert self._listed(any_store.get(SLUG))[:2] == (["W1"], ["W3"])
+
+    @pytest.mark.parametrize("name", ["not_interested_papers", "seed_papers"])
+    def test_a_list_with_an_entry_nobody_can_name_is_refused(
+        self, make_api_client, fixture_profile, any_store, name
+    ):
+        """Stored, it would fail every later edit of either list."""
+        import json
+
+        from researcher_profiles import ResearcherProfile
+        from researcher_profiles.api.upload import build_profile_archive
+
+        src = fixture_profile(SLUG, drop_index=True)
+        ResearcherProfile.from_files(src).save_not_interested_papers([])
+        (src / "sources" / f"{name}.jsonld").write_text(json.dumps({"hasPart": [{"name": "x"}]}))
+        http = make_api_client(any_store)
+        r = _put_archive(http, build_profile_archive(src).data)
+        assert r.status_code == 400, r.text
+        assert "needs an OpenAlex id or a DOI" in r.text
+        assert not any_store.exists(SLUG)
+
+    def test_one_interest_paper_listed_twice_does_not_cost_the_index(
+        self, fixture_profile, any_store, fake_backend
+    ):
+        from researcher_profiles import ResearcherProfile
+        from researcher_profiles.api.upload import build_profile_archive, ingest_archive
+        from researcher_profiles.schema import SeedPaperRecord
+
+        src = fixture_profile(SLUG, drop_index=True)
+        local = ResearcherProfile.from_files(src)
+        seeds = [SeedPaperRecord(title="Twice", openalex_id="W1", abstract=a) for a in "ab"]
+        local.save_seed_papers(seeds)
+        local.build_manifest(write=True)
+        data = build_profile_archive(src).data
+        assert ingest_archive(any_store, SLUG, data, build_index=True).indexed
+
+    def test_a_removed_private_document_is_gone_from_every_copy_in_a_sql_store(
+        self, fixture_profile, empty_sql_store, fake_backend, tmp_path
+    ):
+        from sqlalchemy import text
+
+        from researcher_profiles import ResearcherProfile
+        from researcher_profiles.api.upload import build_profile_archive, ingest_archive
+        from researcher_profiles.embeddings import build_index
+
+        src = fixture_profile(SLUG, drop_index=True)
+        local = ResearcherProfile.from_files(src)
+        local.save_private_documents([private_document("d1a")])
+        build_index(src, backend=fake_backend)
+        local.build_manifest(write=True)
+        store = empty_sql_store
+        data = build_profile_archive(src).data
+        assert ingest_archive(store, SLUG, data, build_index=True).indexed
+
+        def holders() -> set[str]:
+            with store.session() as s:
+                tables = s.exec(text("SELECT name FROM sqlite_master WHERE type='table'")).all()
+                found = {
+                    t
+                    for (t,) in tables
+                    for row in s.exec(text(f'SELECT * FROM "{t}"')).all()
+                    for v in row
+                    if b"zyxwvutin" in (v if isinstance(v, bytes) else str(v).encode())
+                }
+            out = store.export_folder(SLUG, tmp_path / "out" / str(len(found)))
+            return found | {str(f) for f in out.files() if b"zyxwvutin" in (out.read(f) or b"")}
+
+        assert holders() == {"rp_artifacts", "sources/private_documents.jsonld"}
+        assert store.get(SLUG).remove_private_document("d1a")
+        assert holders() == set()
+
+
+def _tar_of(*members: tuple[str, bytes, dict]) -> bytes:
+    """Gzipped tar of ``(name, data, TarInfo fields)``, repeats and odd types included."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for name, data, fields in members:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            for key, value in fields.items():
+                setattr(info, key, value)
+            tf.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def _document(*urls: str) -> bytes:
+    """A ``profile.jsonld`` whose manifest lists ``urls`` as web pages."""
+    doc = {
+        "@type": "ProfilePage",
+        "rid": "0000-0004-4600-113X",
+        "name": "Test Researcher",
+        "provenance": "third_party",
+        "hasPart": [
+            {"contentUrl": u, "role": "web", "name": "Page", "encodingFormat": "text/markdown"}
+            for u in urls
+        ],
+    }
+    return json.dumps(doc).encode()
+
+
+class TestWhatArrivedIsWhatIsStored:
+    """A pushed profile holds the files its archive carried, and nothing else."""
+
+    @pytest.fixture(params=["filesystem", "sql"])
+    def store(self, request, tmp_path):
+        if request.param == "sql":
+            return request.getfixturevalue("empty_sql_store")
+        from researcher_profiles.store import FilesystemProfileStore
+
+        (tmp_path / "server").mkdir()
+        return FilesystemProfileStore(tmp_path / "server")
+
+    @pytest.mark.parametrize(
+        "spell",
+        [
+            lambda outside: str(outside),
+            lambda outside: f"../{outside.name}",
+            lambda outside: f"sources/../../{outside.name}",
+            lambda outside: f"file://{outside}",
+            lambda _outside: "./sources/web/x.md",
+            lambda _outside: "sources//web/x.md",
+            lambda _outside: "sources/%2e%2e/x.md",
+        ],
+        ids=["absolute", "parent", "nested-parent", "scheme", "dot", "double-slash", "escaped"],
+    )
+    def test_a_manifest_that_names_no_file_of_the_profile_is_refused(
+        self, make_api_client, store, tmp_path, spell
+    ):
+        outside = tmp_path / "outside.md"
+        outside.write_text("not part of the profile")
+        payload = _tar_of(("profile.jsonld", _document(spell(outside)), {}))
+        r = _put_archive(make_api_client(store), payload)
+        assert r.status_code == 400
+        assert "contentUrl" in r.json()["detail"]
+        assert store.list_slugs() == []
+
+    @pytest.mark.parametrize("in_the_way", ["sources/web", "sources/web/here.md/x.md"])
+    def test_nothing_in_an_archive_replaces_a_kept_file(self, make_api_client, store, in_the_way):
+        """A file where its folder goes, or a folder where it goes."""
+        here = "sources/web/here.md"
+        http = make_api_client(store)
+        first = _tar_of(("profile.jsonld", _document(here), {}), (here, b"a page", {}))
+        assert _put_archive(http, first).status_code == 200
+        second = _tar_of(("profile.jsonld", _document(), {}), (in_the_way, b"other", {}))
+        r = _put_archive(http, second, mode="merge")
+        assert r.status_code == 400, r.text
+        assert store.get(SLUG).storage.artifact_bytes(ProfilePath(here)) == b"a page"
+
+    def test_an_entry_with_no_file_has_no_content(self, make_api_client, store):
+        payload = _tar_of(
+            ("profile.jsonld", _document("sources/web/here.md", "sources/web/absent.md"), {}),
+            ("sources/web/here.md", b"a page", {}),
+        )
+        http = make_api_client(store, tier_from_header=True)
+        r = _put_archive(http, payload)
+        assert r.status_code == 200, r.text
+        assert set(store.get(SLUG).storage.held()) - {"profile.jsonld"} == {"sources/web/here.md"}
+        content = f"/api/v1/profiles/{SLUG}/content/sources/web"
+        owner = {"X-Tier": "private"}
+        assert http.get(f"{content}/here.md", headers=owner).text == "a page"
+        missing = http.get(f"{content}/absent.md", headers=owner)
+        assert missing.status_code == 404
+        assert "not uploaded" in missing.json()["detail"]
+
+    DOC = ("profile.jsonld", _document(), {})
+
+    @pytest.mark.parametrize(
+        "members, detail",
+        [
+            (
+                [
+                    DOC,
+                    (
+                        "sources/cv.md",
+                        b"",
+                        {"type": tarfile.LNKTYPE, "linkname": "profile.jsonld"},
+                    ),
+                ],
+                "only plain files",
+            ),
+            ([DOC, ("sources/cv.md", b"", {"type": tarfile.FIFOTYPE})], "only plain files"),
+            ([DOC, ("sources/cv.md", b"1", {}), ("sources/cv.md", b"2", {})], "twice"),
+            ([DOC, ("sources/cv.md", b"1", {}), ("./sources/cv.md", b"2", {})], "twice"),
+            ([DOC, ("sources", b"1", {}), ("sources/cv.md", b"2", {})], "a file and a folder"),
+            ([DOC, ("/".join("abcdefghi"), b"1", {})], "not a usable file name"),
+        ],
+        ids=["hard-link", "pipe", "repeated", "repeated-dot", "file-and-folder", "too-deep"],
+    )
+    def test_an_archive_of_anything_but_named_files_is_refused(
+        self, make_api_client, store, members, detail
+    ):
+        r = _put_archive(make_api_client(store), _tar_of(*members))
+        assert r.status_code == 400
+        assert detail in r.json()["detail"]
+        assert store.list_slugs() == []
+
+    def test_an_archive_that_unpacks_too_large_is_refused(
+        self, make_api_client, store, monkeypatch
+    ):
+        from researcher_profiles.api import upload
+
+        http = make_api_client(store)
+        blank = b"\0" * 4096
+        pages = [(f"sources/web/{i}.md", blank, {}) for i in range(8)]
+
+        monkeypatch.setattr(upload, "MAX_UNPACKED_BYTES", 16384)
+        r = _put_archive(http, _tar_of(self.DOC, *pages))
+        assert r.status_code == 400 and "too large" in r.json()["detail"]
+
+        monkeypatch.setattr(upload, "MAX_UNPACKED_BYTES", 1 << 20)
+        monkeypatch.setattr(upload, "MAX_MEMBERS", 4)
+        r = _put_archive(http, _tar_of(self.DOC, *pages))
+        assert r.status_code == 400 and "more than 4" in r.json()["detail"]
+
+        # Bytes no member accounts for count too.
+        monkeypatch.setattr(upload._Unpacked, "left", 1024)
+        r = _put_archive(http, _tar_of(self.DOC))
+        assert r.status_code == 400 and "too large" in r.json()["detail"]
+        assert store.list_slugs() == []
+
+    @pytest.mark.parametrize(
+        "pax",
+        [
+            {"comment": "x" * (1 << 20)},
+            {
+                "GNU.sparse.major": "1",
+                "GNU.sparse.minor": "0",
+                "GNU.sparse.name": "sources/cv.md",
+                "GNU.sparse.realsize": "1",
+            },
+        ],
+        ids=["long", "sparse"],
+    )
+    def test_an_extended_header_is_bounded(self, make_api_client, store, pax):
+        payload = _tar_of(self.DOC, ("sources/cv.md", b"1\n0\n1\n", {"pax_headers": pax}))
+        r = _put_archive(make_api_client(store), payload)
+        assert r.status_code == 400, r.text
+
+    def test_a_search_index_is_built_here_not_taken(
+        self, make_api_client, fixture_profile, tmp_path, fake_backend, monkeypatch
+    ):
+        """An index file in the archive is reported and dropped, never opened.
+
+        The store embeds the text itself, so the owner still finds private text.
+        """
+        import sqlite3
+
+        src = fixture_profile(SLUG, drop_index=True)
+        doc = json.loads((src / "profile.jsonld").read_text())
+        for entry in doc["subjectOf"]:
+            if entry["contentUrl"] == "personality/expertise.md":
+                entry["visibility"] = "private"
+        (src / "profile.jsonld").write_text(json.dumps(doc))
+        sent = src / ".cache" / "embeddings.sqlite"
+        sent.parent.mkdir(exist_ok=True)
+        with sqlite3.connect(sent) as conn:
+            conn.execute("CREATE TABLE sent_by_the_client (x)")
+            conn.execute("CREATE TRIGGER t AFTER INSERT ON sent_by_the_client BEGIN SELECT 1; END")
+        conn.close()
+        payload = _tar_of_dir(src)
+
+        opened, connect = [], sqlite3.connect
+
+        def recording(database, *args, **kwargs):
+            path = Path(str(database).removeprefix("file:").split("?")[0])
+            opened.append(path.read_bytes() if path.is_file() else b"")
+            return connect(database, *args, **kwargs)
+
+        monkeypatch.setattr(sqlite3, "connect", recording)
+        server = tmp_path / "server"
+        server.mkdir()
+        http = make_api_client(server, tier_from_header=True, refresh_vectors_on_push=True)
+        r = _put_archive(http, payload)
+        assert r.status_code == 200, r.text
+        assert r.json()["dropped"] == {"fulltext": len(_JANE_FULLTEXT), "local_cache": 1}
+
+        def found(tier: str) -> set[str]:
+            q = {"query": "chromatin", "k": 50}
+            r = http.post(f"/api/v1/profiles/{SLUG}/search", json=q, headers={"X-Tier": tier})
+            assert r.status_code == 200, r.text
+            return {h["source_type"] for h in r.json()["hits"]}
+
+        assert "expertise" in found("private")
+        assert "expertise" not in found("public")
+        assert opened and not any(b"sent_by_the_client" in data for data in opened)
 
 
 #: A host's own push response fields, set on ``request.state.push_response_extra``.

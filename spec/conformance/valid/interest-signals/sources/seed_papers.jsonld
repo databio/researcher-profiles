@@ -1,0 +1,24 @@
+{
+  "@context": "https://profiles.databio.org/context/v1.jsonld",
+  "@type": "Collection",
+  "conformsTo": "https://profiles.databio.org/context/v1.jsonld",
+  "about": {
+    "@id": "https://orcid.org/0000-0002-1825-0097"
+  },
+  "hasPart": [
+    {
+      "@id": "https://openalex.org/W1806000001",
+      "@type": "ScholarlyArticle",
+      "name": "On a loom that weaves any figure from a chain of cards",
+      "openalex_id": "W1806000001",
+      "datePublished": "1806",
+      "isPartOf": {
+        "@type": "Periodical",
+        "name": "Transactions of the Silk Weavers"
+      },
+      "abstract": "A chain of punched cards lifts the warp threads in any order the designer chooses, so one loom can weave every pattern without being rebuilt.",
+      "added_via": "owner",
+      "dateCreated": "2026-10-01T12:00:00+00:00"
+    }
+  ]
+}

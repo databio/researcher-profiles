@@ -86,8 +86,9 @@ interchangeable.
 ### 1. Role defaults (a default, not a floor)
 
 Some roles default to a tier more restrictive than `public` when the artifact
-does not declare its own `visibility`: `paper_fulltext`, `cv`, `web`, `grant`
-(the singular grant-derived embedding chunk, not the plural `grants`
+does not declare its own `visibility`: `paper_fulltext`, `cv`, `web`,
+`interview`, `seed_papers`, `not_interested_papers`, `private_documents`,
+`grant` (the singular grant-derived embedding chunk, not the plural `grants`
 bibliographic record), and `embedding_index_sqlite` (the build-local sqlite
 index; the servable form is the flat `embeddings/` export) default to
 `private`; `trials` defaults to `limited`. These are **defaults, not
@@ -112,6 +113,10 @@ withheld from every viewer, the owner included.
 | `sources/papers/*.md` (full text, role `paper_fulltext`) | Role default (`private`) | Yes |
 | `sources/cv.md` (role `cv`) | Role default (`private`) | Yes |
 | `sources/web/*.md` (role `web`) | Role default (`private`) | Yes |
+| `sources/interview.md` (role `interview`) | Role default (`private`) | Yes |
+| `sources/seed_papers.jsonld` (role `seed_papers`) | Role default (`private`) | Yes |
+| `sources/not_interested_papers.jsonld` (role `not_interested_papers`) | Role default (`private`) | Yes |
+| `sources/private_documents.jsonld` (role `private_documents`) | Role default (`private`) | Yes (a host may refuse) |
 | Grant embedding chunks (role `grant`) | Role default (`private`) | Yes |
 | `.cache/`, `.keys/` | Path prefix, excluded unconditionally | No — never enters tier computation |
 

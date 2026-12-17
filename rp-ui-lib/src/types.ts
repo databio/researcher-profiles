@@ -285,10 +285,12 @@ export interface ProfileMetadataPayload {
  *
  * Modeled on the Weighted Interest Ontology pattern (person ->
  * ``wi:WeightedInterest`` -> topic, with ``wi:weight``). ``weight`` is signed
- * in ``[-1, 1]``: +1 a core interest, 0 declared neutral, -1 a hard exclude,
- * and values between -1 and 0 mean rank lower. A missing weight means
- * *unknown*, never 0, which is why an inferred entry built from paper counts
- * carries its share in ``evidence`` and leaves ``weight`` unset.
+ * in ``[-1, 1]``: +1 a core interest, 0 declared neutral, -1 a hard exclude
+ * when the entry is ``declared``, and any other negative value means rank
+ * lower. A missing weight means *unknown*, never 0, which is why an inferred
+ * entry built from paper counts carries its share in ``evidence`` and leaves
+ * ``weight`` unset. An inferred entry built from what the person judged
+ * (votes on papers) may carry one.
  *
  * Several entries may cover one concept; :func:`effective_interests` picks
  * the one that counts.
@@ -337,6 +339,7 @@ export interface InterestEvidence {
   "@context"?: string | null;
   "@id"?: string | null;
   "@type"?: string | null;
+  major_share?: number | null;
   papers?: string[];
   share?: number | null;
   [k: string]: unknown;
@@ -350,11 +353,14 @@ export interface ProfileListEntry {
   affiliation?: string | null;
   clinical?: boolean;
   contaminated_count?: number;
+  content_hash?: string | null;
+  etag?: string | null;
   field?: string | null;
   fulltext_pct?: number;
   level?: string;
   name: string;
   paper_count?: number;
+  profile_id?: number | null;
   rid?: string | null;
   slug: string;
   summary_count?: number;
@@ -384,6 +390,7 @@ export interface ProfileParts {
  */
 export interface ProfileRecord {
   content_hash?: string | null;
+  etag?: string | null;
   expertise?: string | null;
   fields: {
     [k: string]: unknown;
@@ -400,11 +407,14 @@ export interface ProfileSummary {
   affiliation?: string | null;
   clinical?: boolean;
   contaminated_count?: number;
+  content_hash?: string | null;
+  etag?: string | null;
   field?: string | null;
   fulltext_pct?: number;
   level?: string;
   name: string;
   paper_count?: number;
+  profile_id?: number | null;
   rid?: string | null;
   slug: string;
   summary_count?: number;

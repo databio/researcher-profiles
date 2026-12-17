@@ -124,7 +124,8 @@
           "@id": "rp:evidence",
           "@context": {
             "papers": { "@id": "rp:evidencePaper", "@container": "@set" },
-            "share": { "@id": "rp:paperShare", "@type": "xsd:decimal" }
+            "share": { "@id": "rp:paperShare", "@type": "xsd:decimal" },
+            "major_share": { "@id": "rp:majorTopicShare", "@type": "xsd:decimal" }
           }
         }
       }
@@ -230,9 +231,20 @@
     "pdf_url": { "@id": "rp:pdfUrl", "@type": "@id" },
     "full_text_link": { "@id": "rp:fullTextLink", "@type": "@id" },
     "topics": { "@id": "rp:openalexTopic", "@container": "@set" },
+    "mesh": {
+      "@id": "rp:meshHeading",
+      "@container": "@set",
+      "@context": {
+        "descriptor": "rp:meshDescriptor",
+        "major": { "@id": "rp:meshMajorTopic", "@type": "xsd:boolean" }
+      }
+    },
     "dateCreated": { "@id": "schema:dateCreated", "@type": "xsd:dateTime" },
     "added_via": "rp:addedVia",
     "seedPapers": { "@id": "rp:seedPaper", "@container": "@set" },
+    "notInterestedPapers": { "@id": "rp:notInterestedPaper", "@container": "@set" },
+    "privateDocuments": { "@id": "rp:privateDocument", "@container": "@set" },
+    "doc_id": "rp:docId",
 
     "ScholarlyArticle": {
       "@id": "schema:ScholarlyArticle",

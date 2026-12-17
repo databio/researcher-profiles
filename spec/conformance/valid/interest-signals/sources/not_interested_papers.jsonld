@@ -1,0 +1,20 @@
+{
+  "@context": "https://profiles.databio.org/context/v1.jsonld",
+  "@type": "Collection",
+  "conformsTo": "https://profiles.databio.org/context/v1.jsonld",
+  "about": {
+    "@id": "https://orcid.org/0000-0002-1825-0097"
+  },
+  "hasPart": [
+    {
+      "@id": "https://openalex.org/W1832000001",
+      "@type": "ScholarlyArticle",
+      "name": "On the division of labour in pin making",
+      "openalex_id": "W1832000001",
+      "datePublished": "1832",
+      "abstract": "Observations on the division of labour in factories and on the cost of each step of making a pin.",
+      "added_via": "feed_downvote",
+      "dateCreated": "2026-11-02T08:30:00+00:00"
+    }
+  ]
+}

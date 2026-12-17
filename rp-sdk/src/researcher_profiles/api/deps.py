@@ -294,11 +294,16 @@ def materialize_store_to_tempdir(request: Request, store: ProfileStore):
     """Export every profile from a rootless store to a temp directory.
 
     The graph needs a directory. The temp dir is cached on
-    ``service.registry_tempdir`` until ``Service.invalidate`` drops it.
-    Export failures are per profile, so one bad row does not cost the graph.
+    ``service.registry_tempdir`` until ``Service.invalidate`` drops it, which
+    may be long after another process edited a profile. So it never holds the
+    private documents, which the graph does not read: a removed one would live
+    on here. Export failures are per profile, so one bad row does not cost the
+    graph.
     """
     import tempfile
     from pathlib import Path
+
+    from ..schema import PRIVATE_DOCUMENTS_URL
 
     service = request.app.state.service
     existing = service.registry_tempdir
@@ -312,7 +317,7 @@ def materialize_store_to_tempdir(request: Request, store: ProfileStore):
     slugs = store.list_slugs()
     for slug in slugs:
         try:
-            store.export_directory(slug, root / slug)
+            store.export_folder(slug, root / slug).delete(PRIVATE_DOCUMENTS_URL)
         # Boundary: one profile's export; the rest of the corpus still materializes.
         except Exception:
             logger.warning("failed to export profile %s for the graph", slug, exc_info=True)

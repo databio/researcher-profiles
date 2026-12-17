@@ -6,6 +6,7 @@
 import hashlib
 import json
 import shutil
+import sqlite3
 from pathlib import Path
 
 import numpy as np
@@ -34,6 +35,7 @@ from .factories import (
     TEI_URL,
     FakeBackend,
     build_profile_dir,
+    private_document,
     tei_answer,
     use_tei_env,
     write_profile,
@@ -892,7 +894,7 @@ class TestFlatReader:
         emb = shared_indexed / "embeddings"
         index = json.loads((emb / "index.json").read_text())
 
-        flat = FlatEmbeddingIndex.load(emb)
+        flat = FlatEmbeddingIndex.load(shared_indexed)
         assert flat.backend_spec == "fake:tiny"
         assert flat.dim == 16
         assert flat.count == index["count"]
@@ -905,7 +907,7 @@ class TestFlatReader:
         assert np.allclose(flat.vectors, expected, atol=1e-6)
 
     def test_search_returns_ordered_hits_without_text(self, shared_indexed: Path):
-        flat = FlatEmbeddingIndex.load(shared_indexed / "embeddings")
+        flat = FlatEmbeddingIndex.load(shared_indexed)
         hits = flat.search_vector(flat.vectors[0], k=3)
         assert hits
         scores = [h.score for h in hits]
@@ -913,7 +915,7 @@ class TestFlatReader:
         assert not any(hasattr(h, "text") for h in hits)  # the public form carries no text
 
     def test_search_text_refuses_mismatched_backend(self, shared_indexed: Path):
-        flat = FlatEmbeddingIndex.load(shared_indexed / "embeddings")
+        flat = FlatEmbeddingIndex.load(shared_indexed)
         with pytest.raises(ValueError, match="backend"):
             flat.search_text("anything", FakeBackend(name="other:model"))
         assert flat.search_text("ATAC-seq", FakeBackend(name="fake:tiny"), k=2)
@@ -924,7 +926,7 @@ class TestFlatReader:
         blob_path = emb / index["file"]
         blob_path.write_bytes(blob_path.read_bytes()[:-4])  # drop one float
         with pytest.raises(ValueError, match="byte length"):
-            FlatEmbeddingIndex.load(emb)
+            FlatEmbeddingIndex.load(indexed_profile)
 
     def test_tampered_byte_fails_sha256(self, indexed_profile: Path):
         emb = indexed_profile / "embeddings"
@@ -934,7 +936,7 @@ class TestFlatReader:
         raw[0] ^= 0xFF  # flip a byte, same length
         blob_path.write_bytes(bytes(raw))
         with pytest.raises(ValueError, match="sha256"):
-            FlatEmbeddingIndex.load(emb)
+            FlatEmbeddingIndex.load(indexed_profile)
 
     def test_rebuild_sqlite_from_flat_matches_original_top_hit(self, indexed_profile: Path):
         original = SqliteEmbeddingIndex(indexed_profile)
@@ -1315,6 +1317,16 @@ def _write_seeds(path: Path, seeds: list[dict]) -> None:
     )
 
 
+def _index_and_centroid(path: Path) -> tuple[list, np.ndarray]:
+    """A fresh index's chunk keys and texts, and the centroid over them."""
+    from researcher_profiles.embeddings.profile_vec import recompute_centroid
+
+    idx = SqliteEmbeddingIndex(path)
+    idx.build_index(backend=FakeBackend(), force=True)
+    chunks = [(c.source_type, c.source_id, c.text) for c in idx._enumerate_chunks()]
+    return chunks, recompute_centroid(ResearcherProfile.from_files(path))
+
+
 _SEEDS = [
     {"title": "Seed one", "openalex_id": "W1", "abstract": "Chromatin accessibility."},
     {"title": "Title only seed", "doi": "10.1093/seed.x"},
@@ -1340,7 +1352,29 @@ class TestSeedChunks:
             ("W1", "Seed one\n\nChromatin accessibility."),
             ("doi:10.1093/seed.x", "Title only seed"),
         ]
+        # The key is the record's own id, so a hit can be traced back to its seed.
+        recorded = ResearcherProfile.from_files(d).seed_papers
+        assert [sid for sid, _ in seeds] == [s.seed_id for s in recorded]
         assert "seed_abstract" not in PAPER_CHUNK_TYPES
+
+    @pytest.mark.parametrize("level", ["lite", "full", "deep"])
+    def test_not_interested_papers_never_reach_the_index_or_the_centroid(self, tmp_path, level):
+        """Every chunk that is not a seed is averaged in as the person's own work."""
+        from researcher_profiles.schema import NotInterestedPaperRecord
+
+        d = build_profile_dir(
+            tmp_path / "p",
+            level=level,
+            papers=[{"paper_id": "a2020x", "title": "T", "abstract": "Own abstract."}],
+        )
+        _write_seeds(d, _SEEDS)
+        chunks, centroid = _index_and_centroid(d)
+        ResearcherProfile.from_files(d).save_not_interested_papers(
+            [NotInterestedPaperRecord(title="Unwanted", openalex_id="W8", abstract="Off topic.")]
+        )
+        chunks_after, centroid_after = _index_and_centroid(d)
+        assert chunks_after == chunks
+        np.testing.assert_array_equal(centroid_after, centroid)
 
     def test_seeds_never_count_as_papers(self, tmp_path):
         d = build_profile_dir(
@@ -1368,6 +1402,107 @@ class TestSeedChunks:
         chunks = json.loads(result.chunks_path.read_text())
         assert "seed_abstract" not in {c["source_type"] for c in chunks}
         assert result.dropped >= 2
+
+
+class TestPrivateDocumentChunks:
+    """A private document moves the centroid, is never a hit, and goes when it is removed."""
+
+    @pytest.fixture
+    def prof(self, tmp_path, fake_backend):
+        """An indexed profile holding two private documents."""
+        d = build_profile_dir(
+            tmp_path / "p",
+            papers=[{"paper_id": "a2020x", "title": "T", "abstract": "Own abstract."}],
+        )
+        prof = ResearcherProfile.from_files(d)
+        prof.save_private_documents([private_document("dkeep"), private_document("ddrop")])
+        prof.index.build()
+        return prof
+
+    @staticmethod
+    def _rows(prof) -> list[tuple[str, str]]:
+        conn = sqlite3.connect(prof.directory / ".cache" / "embeddings.sqlite")
+        rows = conn.execute("SELECT source_type, source_id FROM chunks").fetchall()
+        conn.close()
+        return rows
+
+    @pytest.mark.parametrize("level", ["lite", "full", "deep"])
+    def test_every_level_indexes_it_and_it_moves_the_centroid(self, tmp_path, level):
+        d = build_profile_dir(
+            tmp_path / "p",
+            level=level,
+            papers=[{"paper_id": "a2020x", "title": "T", "abstract": "Own abstract."}],
+        )
+        chunks, before = _index_and_centroid(d)
+        ResearcherProfile.from_files(d).save_private_documents([private_document()])
+        chunks_after, after = _index_and_centroid(d)
+        added = [c for c in chunks_after if c not in chunks]
+        assert [(st, sid) for st, sid, _ in added] == [("private_document", "dabc123")]
+        assert not np.allclose(after, before)
+
+    def test_all_of_a_long_summary_is_embedded(self):
+        """The default model reads about 1,000 characters and drops the rest of a text."""
+        from researcher_profiles.embeddings.chunking import (
+            PRIVATE_DOC_CHUNK_CHARS,
+            chunk_private_document,
+        )
+
+        text = "A sentence about enhancers. " * 60 + "\n\nShort one.\n\n" + "x" * 2500
+        chunks = chunk_private_document("The title", text, "d1a")
+        assert all(len(c.text) <= PRIVATE_DOC_CHUNK_CHARS for c in chunks)
+        assert "".join("".join(c.text.split()) for c in chunks) == "".join(text.split())
+        assert [c.embed_text.startswith("The title\n\n") for c in chunks] == [
+            i == 0 for i in range(len(chunks))
+        ]
+
+    def test_no_index_returns_it_as_a_hit(self, prof, fake_backend, tmp_path):
+        """Not the local index, nor a flat export its owner made at their own tier."""
+        query = private_document().abstract
+        wanted = {"source_type": ["private_document", "expertise"]}
+        hits = prof.index.search(query, k=50) + prof.index.search(query, k=50, filter=wanted)
+        hits += prof.index.search_similar("private_document", "ddrop", k=50)
+        assert write_flat_export(
+            prof.directory, viewer="private", out_dir=tmp_path / "flat" / "embeddings"
+        )
+        flat = FlatEmbeddingIndex.load(tmp_path / "flat", backend=fake_backend)
+        assert "private_document" in {c["source_type"] for c in flat.chunks}
+        hits += flat.search(query, k=50)
+        assert hits and "private_document" not in {h.source_type for h in hits}
+
+    def test_rank_only_chunks_do_not_crowd_out_hits(self, prof):
+        prof.save_private_documents([private_document(f"d{i:03d}") for i in range(30)])
+        prof.index.build()
+        n_own = sum(st != "private_document" for st, _ in self._rows(prof))
+        assert len(prof.index.search(private_document().abstract, k=n_own)) == n_own
+
+    def test_removing_one_takes_its_text_out_of_the_index_at_once(self, prof):
+        """No rebuild in between, and the centroid stops using it too."""
+        with_both = prof.index.embedding("centroid")
+        assert ("private_document", "ddrop") in self._rows(prof)
+        assert prof.remove_private_document("ddrop") is True
+        private = [sid for st, sid in self._rows(prof) if st == "private_document"]
+        assert private == ["dkeep"]
+        assert not np.allclose(prof.index.embedding("centroid"), with_both)
+        prof.save_private_documents([])
+        assert b"zyxwvutin" not in (prof.directory / ".cache" / "embeddings.sqlite").read_bytes()
+
+    def test_an_index_that_cannot_be_edited_is_deleted(self, prof, monkeypatch):
+        """Without sqlite-vec the rows cannot be deleted, and the text still must go."""
+        import researcher_profiles.embeddings._sqlite as low
+
+        def missing(*a, **kw):
+            raise low.MissingEmbeddingBackendError("no sqlite-vec")
+
+        monkeypatch.setattr(low, "connect_vec", missing)
+        prof.add_private_document(private_document("dnew"))  # nothing dropped, index untouched
+        assert (prof.directory / ".cache" / "embeddings.sqlite").is_file()
+        prof.remove_private_document("ddrop")
+        assert not (prof.directory / ".cache" / "embeddings.sqlite").exists()
+
+    def test_deleted_text_is_overwritten_in_the_file(self, tmp_path):
+        conn = connect_vec(tmp_path / "x.sqlite")
+        assert conn.execute("PRAGMA secure_delete").fetchone()[0] == 1
+        conn.close()
 
 
 class TestBlendCentroid:
@@ -1410,6 +1545,17 @@ class TestBlendCentroid:
             {"source_type": "seed_abstract", "source_id": "W1"},
             {"source_type": "seed_abstract", "source_id": "W1"},  # long abstract, one vote
             {"source_type": "seed_abstract", "source_id": "W2"},
+        ]
+        out = blend_centroid(vecs, metas)
+        np.testing.assert_allclose(out, np.array([1, 1, 0]) / np.sqrt(2), rtol=1e-5)
+
+    def test_a_private_document_is_one_seed_vote(self):
+        """Three pieces, one vote, and never merged with a seed that has the same id."""
+        from researcher_profiles.embeddings.profile_vec import blend_centroid
+
+        vecs = np.array([[1, 0, 0]] * 3 + [[0, 1, 0]], dtype=np.float32)
+        metas = [{"source_type": "private_document", "source_id": "same"}] * 3 + [
+            {"source_type": "seed_abstract", "source_id": "same"}
         ]
         out = blend_centroid(vecs, metas)
         np.testing.assert_allclose(out, np.array([1, 1, 0]) / np.sqrt(2), rtol=1e-5)

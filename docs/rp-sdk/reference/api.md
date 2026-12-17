@@ -436,7 +436,7 @@ file the archive does not carry. Any other value is a `400`.
 
 | `mode` | A file the archive omits |
 |---|---|
-| `replace` (default) | Deleted, unless it belongs to a withheld class (`sources/papers/` fulltext, `.cache/embeddings.sqlite`) the archive carried no member of; those are kept. |
+| `replace` (default) | Deleted, unless it belongs to a withheld class (`sources/papers/` fulltext, the flat index under `embeddings/`, `sources/seed_papers.jsonld`, `sources/not_interested_papers.jsonld`, `sources/private_documents.jsonld`) the archive carried no member of; those are kept. |
 | `merge` | Kept, always. This is what `rp push --only` and `--merge` send. |
 | `prune` | Deleted, always. |
 
@@ -461,15 +461,25 @@ tier and never ships full text to anyone. See
 After a successful push the server drops the cached profile object, the
 in-memory roster snapshot, and the on-disk `<root>/.cache/` caches, so the
 pushed profile is immediately visible to `GET /api/v1/profiles` and (when it
-ships a built `.cache/embeddings.sqlite` index) to `POST /api/v1/match`,
-without a restart.
+ships the flat index under `embeddings/`) to `POST /api/v1/match`, without a
+restart.
+
+A server keeps its own search index. It drops everything under `.cache/` from a
+push, unopened. The flat index covers public text only, so after the answer is
+sent the server embeds the profile's text itself (`python -m
+researcher_profiles.api` does; a host app turns it on with
+`create_app(..., refresh_vectors_on_push=True)` or schedules
+`store.refresh_vectors`). Until that ends, semantic search covers the public
+text.
 
 **Validation:**
 
 - `slug` must match `^[a-z0-9][a-z0-9-]*$`.
 - The archive must contain `profile.jsonld` at its root.
-- Members may only be regular files and directories: symlinks, hardlinks,
-  device nodes, absolute paths, and `..` traversal are all rejected.
+- The archive is a gzipped tar of regular files and directories. Each file's
+  name is a [plain relative path](../../rp-spec/index.md#the-contenturl-path),
+  given once and at most 8 levels deep.
+- At most 20,000 entries, 64 MiB in one file and 200 MiB unpacked.
 - The staged profile must load as a `ResearcherProfile` before the swap.
 - Size cap: 50 MB by default (`RESEARCHER_PROFILES_MAX_UPLOAD_MB`, or
   `create_app(..., max_upload_bytes=...)`).
@@ -482,8 +492,9 @@ without a restart.
 | `rid` | string \| null | The stored profile's identity. |
 | `name` | string | From the pushed `profile.jsonld`. |
 | `level` | string | Profile depth tier (`lite`, `full`, ...). |
-| `indexed` | boolean | True when the push carried `.cache/embeddings.sqlite`, i.e. the profile is immediately matchable. Always `false` for a JSON body. |
-| `kept` | object | Count of live files the archive omitted but the server kept, keyed by class (`fulltext`, `index`, or `other` under `merge`). Empty for a JSON body. |
+| `indexed` | boolean | True when the store holds search vectors for the profile now, i.e. it is immediately matchable. Always `false` for a JSON body. |
+| `kept` | object | Count of live files the archive omitted but the server kept, keyed by class (`fulltext`, `index`, `seed_papers`, `not_interested_papers`, `private_documents`, or `other` under `merge`). Empty for a JSON body. |
+| `dropped` | object | Count of files the archive carried that the server does not store, by reason: `fulltext` without `RESEARCHER_PROFILES_ACCEPT_FULLTEXT`, `local_cache` for anything under `.cache/`. |
 | `spliced` | integer | Manifest entries the server added back for kept files the incoming manifest did not list. Nonzero means the pushed document's manifest was incomplete. |
 | `manifest_counts` | object | `{role: count}` over the manifest the server holds *after* the commit: what a reader can now fetch. |
 | `mode` | string | The push mode that was applied: `replace`, `merge`, or `prune`. |
@@ -1238,8 +1249,10 @@ operator bearer token. A host with accounts sets
 | `POST` | `/api/v1/profiles/{slug}/works` | Add one new work; an existing `paper_id` is a `409`. |
 | `PATCH` | `/api/v1/profiles/{slug}/works/{paper_id}` | Patch owner-editable fields of one work. |
 | `DELETE` | `/api/v1/profiles/{slug}/works/{paper_id}` | Remove one work from the corpus. |
-| `POST` | `/api/v1/profiles/{slug}/seed-papers` | Add interest seed papers, `{"records": [...]}` of already-resolved metadata (a title plus an `openalex_id` or `doi`). Returns `added`, `already_seed`, `already_authored`, `over_cap`. |
+| `POST` | `/api/v1/profiles/{slug}/seed-papers` | Add interest seed papers, `{"records": [...]}` of already-resolved metadata (a title plus an `openalex_id` or `doi`). Returns `added`, `already_seed`, `already_authored`, `over_cap`, `was_not_interested`. |
 | `DELETE` | `/api/v1/profiles/{slug}/seed-papers/{seed_id}` | Remove one seed by `seed_id` (`W…` or `doi:<doi>`). |
+| `POST` | `/api/v1/profiles/{slug}/not-interested-papers` | Add papers marked off-topic, in the same body as seeds. Returns `added`, `already_listed`, `already_authored`, `was_seed`, `evicted`. |
+| `DELETE` | `/api/v1/profiles/{slug}/not-interested-papers/{entry_id}` | Remove one by `entry_id` (`W…` or `doi:<doi>`). |
 
 `GET /api/v1/profiles/{slug}/seed-papers` (the read surface) lists the interest
 seed papers: papers that define the person's interests, never works they wrote.
@@ -1248,6 +1261,32 @@ It is page-based (`page`, `page_size` default 100, clamped to 500), in
 so the public gets a `404`. Seeds feed the centroid and the feed query, never
 the works list, the narrative, or any search hit (`seed_abstract` chunks are
 rank-only).
+
+`GET /api/v1/profiles/{slug}/not-interested-papers` lists the papers the person
+marked off-topic. It is paged and gated the same way, on the tier of
+`sources/not_interested_papers.jsonld`, in `entry_id` order. These papers are
+never indexed. A work is on one of the two lists at most: adding it to one
+removes it from the other, named in `was_seed` or `was_not_interested`. The
+seed list refuses adds past 200 (`over_cap`); the not-interested list holds 500
+and drops its oldest entries instead (`evicted`).
+
+Private documents (`sources/private_documents.jsonld`) are summaries of the
+person's own unpublished work. rp-sdk has no routes for them; the file is served
+like any artifact, at its tier (`private` by default). A host builds its own
+surface on the service functions in `researcher_profiles.api.service`, which
+make the same checks as the seed ones:
+
+| Function | Returns |
+|---|---|
+| `list_private_documents(service, caller, ref)` | Rows of `doc_id`, `title`, `kind`, `added_via`, `added_at`. No text. |
+| `get_private_document(service, caller, ref, doc_id)` | One row with its `summary`; `NotFound` when absent. |
+| `add_private_document(service, caller, ref, *, title, text, kind, added_via)` | `PrivateDocAddResult` (`slug`, `rid`, `doc_id`, `content_hash`). `Invalid` names the bad field and never quotes the text; `Conflict` when the list holds 50. |
+| `remove_private_document(service, caller, ref, doc_id)` | `EditResult`. The text also leaves the profile's local search index at once. |
+
+Writes need the `private_documents` write scope, and the audit hook gets the
+`doc_id` only. The chunks (`private_document`) are rank-only, like seed chunks:
+they shape the centroid and are never a hit. An archive whose private documents
+break the format is a `400`.
 
 To read a work before editing it, use the public
 `GET /api/v1/profiles/{slug}/papers/{paper_id}?view=full`.

@@ -1,0 +1,17 @@
+{
+  "@context": "https://profiles.databio.org/context/v1.jsonld",
+  "@type": "Collection",
+  "conformsTo": "https://profiles.databio.org/context/v1.jsonld",
+  "about": {
+    "@id": "https://orcid.org/0000-0002-1825-0097"
+  },
+  "hasPart": [
+    {
+      "@id": "#seed/untitled",
+      "@type": "ScholarlyArticle",
+      "name": "A paper nobody can look up",
+      "abstract": "No OpenAlex id and no DOI.",
+      "added_via": "owner"
+    }
+  ]
+}

@@ -38,6 +38,7 @@ from .protocol import (
     RetiredRidError,
     UploadError,
     VectorStore,
+    load_staged,
 )
 
 __all__ = [
@@ -54,6 +55,7 @@ __all__ = [
     "SqlProfileStore",
     "SqlArtifactStorage",
     "UploadError",
+    "load_staged",
     "VectorStore",
 ]
 

@@ -8,7 +8,7 @@ body. Advertising a part that then 404s would make the profile look broken
 rather than private.
 
 Sizes come from the manifest's ``bytes`` field plus one
-:meth:`ProfileStore.held_artifacts` call, so no bodies are read.
+:meth:`ArtifactStorage.held` call, so no bodies are read.
 """
 
 from __future__ import annotations
@@ -18,23 +18,15 @@ from typing import Optional
 
 from ..models.api import Size
 from ..privacy import ViewerTier, explain_tiers
-from ..schema.manifest import _SUMMARY_SUFFIX
-from ..store import ProfileStore
+from ..schema import (
+    EXPERTISE_URL,
+    PAPERS_URL,
+    SOUL_URL,
+    ProfilePath,
+    fulltext_path,
+    summary_path,
+)
 from ._projection import artifact_visible
-
-SOUL_URL = "personality/SOUL.md"
-EXPERTISE_URL = "personality/expertise.md"
-PAPERS_URL = "sources/papers.jsonld"
-
-
-def summary_url(paper_id: str) -> str:
-    """Where a paper's generated summary lives."""
-    return f"sources/summaries/{paper_id}{_SUMMARY_SUFFIX}"
-
-
-def text_url(paper_id: str) -> str:
-    """Where a paper's full text lives."""
-    return f"sources/papers/{paper_id}.md"
 
 
 def _available(n: Optional[int]) -> Size:
@@ -54,13 +46,12 @@ class SizeIndex:
       pushed to this store.
     """
 
-    def __init__(self, prof, viewer: ViewerTier, store: ProfileStore, ref: str):
+    def __init__(self, prof, viewer: ViewerTier):
         self.viewer = viewer
         md = prof.metadata
         self.explain = explain_tiers(md)
         try:
-            # The record key, when the profile has one, needs no slug lookup.
-            held = store.held_artifacts(getattr(prof, "profile_id", None) or ref)
+            held = prof.storage.held()
         # Boundary: a store that cannot list its bodies; trust the manifest.
         except Exception:  # pragma: no cover - every shipped store answers
             held = None
@@ -94,15 +85,15 @@ class SizeIndex:
                 n = len(text.encode("utf-8"))
             self._sizes[url] = _available(n)
 
-    def of(self, content_url: str) -> Size:
-        """The size of one artifact for this viewer."""
+    def of(self, content_url: Optional[ProfilePath]) -> Size:
+        """The size of one artifact for this viewer; ``None`` names no artifact."""
         return self._sizes.get(content_url) or Size(available=False, reason="none")
 
     def summary(self, paper_id: str) -> Size:
-        return self.of(summary_url(paper_id))
+        return self.of(summary_path(paper_id))
 
     def text(self, paper_id: str) -> Size:
-        return self.of(text_url(paper_id))
+        return self.of(fulltext_path(paper_id))
 
     def soul(self) -> Size:
         return self.of(SOUL_URL)
@@ -118,19 +109,4 @@ class SizeIndex:
         return dict(sorted(self._withheld_roles.items()))
 
 
-def size_index(
-    prof, viewer: ViewerTier, store: ProfileStore, ref: Optional[str] = None
-) -> SizeIndex:
-    """One pass over ``prof.manifest()``: every part's :class:`Size` for this viewer."""
-    return SizeIndex(prof, viewer, store, ref or prof.slug)
-
-
-__all__ = [
-    "EXPERTISE_URL",
-    "PAPERS_URL",
-    "SOUL_URL",
-    "SizeIndex",
-    "size_index",
-    "summary_url",
-    "text_url",
-]
+__all__ = ["SizeIndex"]

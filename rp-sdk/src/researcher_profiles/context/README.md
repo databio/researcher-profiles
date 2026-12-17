@@ -142,6 +142,7 @@ context in which `summary` means `rp:summary` (the profile-level `summary` means
 | `open_access`, `oa_status`, `oa_url` | `rp:openAccess`, `rp:oaStatus`, `rp:oaUrl` |
 | `pdf_url`, `full_text_link`, `access`, `source` | `rp:pdfUrl`, `rp:fullTextLink`, `rp:access`, `rp:source` |
 | `summary` | `rp:summary` (type-scoped) |
+| `mesh` | `rp:meshHeading` (`@set`), scoped: `descriptor` → `rp:meshDescriptor`, `major` → `rp:meshMajorTopic` (`xsd:boolean`); `name` is `schema:name` |
 
 A work's `@id` resolves in this order: the DOI IRI (`https://doi.org/<doi>`),
 then the OpenAlex IRI (`https://openalex.org/<W...>`), then the relative
@@ -192,6 +193,30 @@ an oversight.
 paper that defines the person's interests. It is deliberately not
 `schema:author` or any authorship term; a seed never implies authorship.
 
+## Not-interested papers
+
+`sources/not_interested_papers.jsonld` reuses every seed term. Its `added_via`
+is `owner`, `feed_downvote` or `migration`.
+
+`notInterestedPapers` → `rp:notInterestedPaper` (`@set`) names the relation from
+a person to a paper they marked off-topic. Like `seedPapers`, it is not an
+authorship term.
+
+## Private documents
+
+`sources/private_documents.jsonld` holds `DigitalDocument` nodes: summaries of
+the person's own unpublished documents. It reuses `name`, `abstract` and
+`dateCreated`:
+
+| on-disk key | expands to |
+|---|---|
+| `doc_id` | `rp:docId`: an opaque id, also the `@id` fragment (`#private-document/<doc_id>`) |
+| `kind` | `rp:kind`: `manuscript`, `grant_application`, `specific_aims`, `thesis` or `other`. The same term gives the kind of a `proof`; no value is shared |
+| `added_via` | `rp:addedVia`: `owner` or `interview` |
+
+`privateDocuments` → `rp:privateDocument` (`@set`) names the relation from a
+person to such a document. It asserts neither authorship nor publication.
+
 ## Change policy
 
 The format is not versioned yet: `v1` is the only context, and it is still
@@ -224,7 +249,8 @@ The context carries what `rp:researchInterests` needs:
   entry: `concept` → `wi:topic`, `weight` → `wi:weight` (`xsd:decimal`),
   `method` → `rp:method`, `generator` → `rp:generator`, `assertedAt` →
   `prov:generatedAtTime` (`xsd:dateTime`), `evidence` → `rp:evidence`
-  (`papers` → `rp:evidencePaper`, `share` → `rp:paperShare`);
+  (`papers` → `rp:evidencePaper`, `share` → `rp:paperShare`, `major_share` →
+  `rp:majorTopicShare`);
 - inside `concept`: `system` → `skos:inScheme` (`@id`), `code` →
   `skos:notation`, `display` → `skos:prefLabel`, `version` →
   `rp:sourceVocabularyVersion`, `label` → `rp:labelSnapshot`, `unmapped` →
@@ -233,7 +259,8 @@ The context carries what `rp:researchInterests` needs:
 - `ResearchInterest` → `rp:ResearchInterest`, the `@type` every entry carries
   (a subclass of `wi:WeightedInterest`);
 - `topics` → `rp:openalexTopic` (`@set`) on works, the OpenAlex topic ids a
-  paper is tagged with.
+  paper is tagged with, and `mesh` → `rp:meshHeading` (`@set`), its MeSH
+  headings.
 
 The term is keyed by its compact IRI, `rp:researchInterests`, because that is
 the on-disk key; JSON-LD 1.1 applies a term definition keyed that way.

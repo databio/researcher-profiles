@@ -10,13 +10,13 @@ import logging
 import re
 from collections.abc import Iterable
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from pydantic import ValidationError
 
 from .errors import ProfileError
 from .openalex_client import OpenAlexHTTPError
-from .schema import PaperRecord, ResearchInterest, effective_interests
+from .schema import MeshHeading, PaperRecord, ResearchInterest, effective_interests
 
 if TYPE_CHECKING:
     from .openalex_client import OpenAlexClient
@@ -171,6 +171,29 @@ def work_topic_ids(raw: dict) -> list[str]:
     return out
 
 
+_MESH_ID_RE = re.compile(r"D\d+")
+
+
+def work_mesh(raw: dict) -> list[MeshHeading]:
+    """A work's MeSH headings, one per descriptor, in first-appearance order.
+
+    OpenAlex lists one row per (descriptor, qualifier) pair, so a descriptor
+    repeats. It is a major topic when any of its rows is. A work not indexed
+    in MEDLINE gives ``[]``. ``raw`` is any dict whose ``mesh`` has OpenAlex's
+    row shape.
+    """
+    names: dict[str, str] = {}
+    major: set[str] = set()
+    for row in raw.get("mesh") or []:
+        ui = str(row.get("descriptor_ui") or "")
+        if not _MESH_ID_RE.fullmatch(ui):
+            continue
+        names[ui] = names.get(ui) or row.get("descriptor_name") or ""
+        if row.get("is_major_topic"):
+            major.add(ui)
+    return [MeshHeading(descriptor=ui, name=name, major=ui in major) for ui, name in names.items()]
+
+
 def parse_work(raw: dict) -> PaperRecord | None:
     """Parse a raw OpenAlex work dict into a :class:`PaperRecord`.
 
@@ -197,6 +220,7 @@ def parse_work(raw: dict) -> PaperRecord | None:
         doi=_bare_doi(raw),
         type=(raw.get("type") or "").lower() or None,
         topics=work_topic_ids(raw),
+        mesh=work_mesh(raw),
         status="pending",
         pmid=_extract_pmid(raw),
         pmcid=_extract_pmcid(raw),
@@ -288,12 +312,32 @@ def topic_prevalence(
     return out
 
 
-#: How much an inferred topic's share of papers counts, next to a declared
-#: weight: it is evidence of what someone works on, not a statement of interest.
-INFERRED_TOPIC_FACTOR = 0.5
+#: How much an inferred or imported weight counts next to a declared one of the
+#: same value in :func:`topic_score`. It never hard-excludes.
+INFERRED_WEIGHT_FACTOR = 0.5
 
 
-def topic_score(work_topics: Iterable[str], interests: Iterable[ResearchInterest]) -> float | None:
+def _entries_on_topics(
+    work_topics: Iterable[str], interests: Iterable[ResearchInterest]
+) -> list[ResearchInterest]:
+    """The effective entry on each of a work's topics, in the work's topic order."""
+    from .vocab import OPENALEX_SYSTEM
+
+    by_code = {
+        e.concept.code: e
+        for e in effective_interests(interests)
+        if not e.concept.unmapped and e.concept.system == OPENALEX_SYSTEM
+    }
+    codes = dict.fromkeys(str(t).rsplit("/", 1)[-1].upper() for t in work_topics)
+    return [by_code[c] for c in codes if c in by_code]
+
+
+def topic_score(
+    work_topics: Iterable[str],
+    interests: Iterable[ResearchInterest],
+    *,
+    inferred_weight_factor: float = INFERRED_WEIGHT_FACTOR,
+) -> float | None:
     """How a work's OpenAlex topics sit against a person's interests.
 
     For each of the work's topics that the person has an effective entry on:
@@ -301,59 +345,43 @@ def topic_score(work_topics: Iterable[str], interests: Iterable[ResearchInterest
     - a declared weight adds that weight (a negative one pushes the work down);
     - a declared weight of -1 is a hard exclude: the answer is ``None`` and the
       caller drops the work;
-    - an entry with no declared weight adds ``0.5 * evidence.share``, a weaker
-      inferred signal; with neither it adds nothing.
+    - an inferred or imported weight (learned from votes, say) adds
+      ``inferred_weight_factor`` times that weight. It never excludes, even at -1;
+    - an entry with no weight adds nothing. An inferred topic's share of papers
+      is already in the embedding centroid; adding it again did not help (feed
+      benchmark, 2026-12-08: +0.022 recall@200 without it).
 
     Matching is on the exact topic id only. A weight is never carried across a
     vocabulary mapping or up to a parent subfield, so a hard exclude can only
     come from the person declaring -1 on that very topic.
     """
-    from .vocab import OPENALEX_SYSTEM
-
-    by_code = {
-        e.concept.code: e
-        for e in effective_interests(interests)
-        if not e.concept.unmapped and e.concept.system == OPENALEX_SYSTEM
-    }
     score = 0.0
-    for t in dict.fromkeys(str(t).rsplit("/", 1)[-1].upper() for t in work_topics):
-        ri = by_code.get(t)
-        if ri is None:
+    for ri in _entries_on_topics(work_topics, interests):
+        if ri.weight is None:
             continue
-        if ri.weight is not None and ri.method == "declared":
-            if ri.weight <= -1:
-                return None
+        if ri.method != "declared":
+            score += inferred_weight_factor * ri.weight
+        elif ri.weight <= -1:
+            return None
+        else:
             score += ri.weight
-        elif ri.evidence and ri.evidence.share:
-            score += INFERRED_TOPIC_FACTOR * ri.evidence.share
     return score
 
 
-def topic_matches(work_topics: Iterable[str], interests: Iterable[ResearchInterest]) -> list[str]:
-    """Display names of a work's topics that raise it under :func:`topic_score`.
+def topic_matches(
+    work_topics: Iterable[str], interests: Iterable[ResearchInterest]
+) -> list[ResearchInterest]:
+    """The interests that raise a work under :func:`topic_score`.
 
-    The same exact-id lookup: a topic counts when the person declared a
-    positive weight on it, or has an unweighted inferred entry with a share.
-    Order follows the work's topics (primary first).
+    The same exact-id lookup: the effective entry on each of the work's topics
+    that carries a positive weight, whatever its method. Order follows the
+    work's topics (primary first).
     """
-    from .vocab import OPENALEX_SYSTEM
-
-    by_code = {
-        e.concept.code: e
-        for e in effective_interests(interests)
-        if not e.concept.unmapped and e.concept.system == OPENALEX_SYSTEM
-    }
-    out: list[str] = []
-    for t in dict.fromkeys(str(t).rsplit("/", 1)[-1].upper() for t in work_topics):
-        ri = by_code.get(t)
-        if ri is None:
-            continue
-        if ri.weight is not None and ri.method == "declared":
-            if ri.weight > 0:
-                out.append(ri.concept.display or t)
-        elif ri.evidence and ri.evidence.share:
-            out.append(ri.concept.display or t)
-    return out
+    return [
+        ri
+        for ri in _entries_on_topics(work_topics, interests)
+        if ri.weight is not None and ri.weight > 0
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -479,9 +507,10 @@ SUBFIELDS_DROPPED_AT = 3
 def _typed_query_terms(interests: Iterable[ResearchInterest]) -> tuple[list[str], list[str]]:
     """``(topic ids, free-text terms)`` from a list of typed interests.
 
-    Topic ids: OpenAlex topics with a positive effective weight, then the top
-    inferred (unweighted) topics by ``evidence.share``. A topic the person
-    weighed at 0 or below is never queried, even if their papers carry it.
+    Topic ids: OpenAlex topics with a positive effective weight of any method,
+    then the top inferred (unweighted) topics by ``evidence.share``. A topic
+    with a weight of 0 or below, declared or inferred, is never queried, even if
+    the person's papers carry it.
     Free text: the labels of other positively weighted concepts (text-only and
     non-OpenAlex coded ones).
     """
@@ -759,22 +788,89 @@ def _topic_filters(topics: list[str]) -> list[str]:
     return out
 
 
+#: Statuses that are OpenAlex's answer about the id asked for: there is no such
+#: work (404, 410), or the id is too malformed to look up (400, 414).
+_NO_SUCH_WORK = frozenset({400, 404, 410, 414})
+
+
+def _get_work(client: "OpenAlexClient", ref: str) -> PaperRecord | None:
+    """One ``/works/{ref}`` lookup: ``None`` only when OpenAlex says there is no such work.
+
+    Every other failure raises: no answer (timeout, 5xx) must never read as
+    "no such work", because callers treat that as final.
+    """
+    try:
+        raw = client.get(f"/works/{ref}")
+    except OpenAlexHTTPError as e:
+        if e.status in _NO_SUCH_WORK:
+            return None
+        raise
+    return parse_work(raw)
+
+
 def fetch_work(client: "OpenAlexClient", openalex_id: str) -> PaperRecord | None:
     """Fetch a single OpenAlex work by id and parse it into a ``PaperRecord``.
 
     Accepts a bare id or a full OpenAlex URL. A singleton lookup costs nothing
-    against the daily budget. Returns ``None`` when the work is missing (any
-    :class:`OpenAlexHTTPError`, e.g. 404) or has no title/year. A budget (429)
-    or key (401) error still raises.
+    against the daily budget. Returns ``None`` when OpenAlex has no such work
+    or the work has no title/year. Raises an ``OpenAlexError`` when OpenAlex did
+    not answer: a timeout, a 5xx, a budget (429) or key (401) error.
     """
     wid = str(openalex_id).strip().rsplit("/", 1)[-1]
-    if not wid:
-        return None
-    try:
-        raw = client.get(f"/works/{wid}")
-    except OpenAlexHTTPError:
-        return None
-    return parse_work(raw)
+    return _get_work(client, wid) if wid else None
+
+
+class WorkMeta(NamedTuple):
+    """What :func:`fetch_work_meta` reads off one work. Ids are bare."""
+
+    topics: list[str]
+    mesh: list[MeshHeading]
+    referenced_works: list[str]
+    author_ids: list[str]
+    author_orcids: list[str]
+
+
+#: Most work ids OR-ed into one ``openalex_id:`` filter, OpenAlex's own limit.
+_MAX_IDS_PER_QUERY = 100
+
+
+def _bare_ids(values: Iterable[Any]) -> list[str]:
+    """The last path segment of each non-empty id, each once, in order."""
+    return list(dict.fromkeys(str(v).strip().rsplit("/", 1)[-1] for v in values if v))
+
+
+def _work_meta(raw: dict) -> WorkMeta:
+    authors = [(a or {}).get("author") or {} for a in raw.get("authorships") or []]
+    return WorkMeta(
+        topics=work_topic_ids(raw),
+        mesh=work_mesh(raw),
+        referenced_works=_bare_ids(raw.get("referenced_works") or []),
+        author_ids=_bare_ids(a.get("id") for a in authors),
+        author_orcids=_bare_ids(a.get("orcid") for a in authors),
+    )
+
+
+def fetch_work_meta(client: "OpenAlexClient", work_ids: Iterable[str]) -> dict[str, WorkMeta]:
+    """Topics, MeSH, references and authors of many works, keyed by bare work id.
+
+    One billed call per :data:`_MAX_IDS_PER_QUERY` distinct ids, so asking for
+    all five costs the same as asking for one. A work OpenAlex does not return
+    is left out of the answer; so is anything that is not an OpenAlex work id,
+    which would make OpenAlex refuse the whole call. Any OpenAlex error raises.
+    """
+    matches = (_WORK_ID_RE.match(str(w or "").strip()) for w in work_ids)
+    ids = list(dict.fromkeys(m.group(1).upper() for m in matches if m))
+    out: dict[str, WorkMeta] = {}
+    for i in range(0, len(ids), _MAX_IDS_PER_QUERY):
+        chunk = ids[i : i + _MAX_IDS_PER_QUERY]
+        params = {
+            "filter": "openalex_id:" + "|".join(chunk),
+            "select": "id,primary_topic,topics,mesh,referenced_works,authorships",
+            "per-page": _MAX_IDS_PER_QUERY,
+        }
+        for raw in client.get("/works", params).get("results") or []:
+            out[str(raw.get("id") or "").rsplit("/", 1)[-1]] = _work_meta(raw)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -870,18 +966,15 @@ def dois_from_bibtex(text: str) -> tuple[list[str], list[str]]:
 def resolve_work(client: "OpenAlexClient", kind: str, value: str) -> PaperRecord | None:
     """Fetch one work by OpenAlex id (``kind="openalex"``) or DOI (``kind="doi"``).
 
-    Singleton lookups are free against the daily budget. ``None`` when the
-    work is missing or unparseable; a budget (429) or key (401) error raises.
+    Singleton lookups are free against the daily budget. ``None`` when OpenAlex
+    has no such work or it is unparseable; raises when OpenAlex did not answer,
+    as :func:`fetch_work` does.
     """
     if kind == "openalex":
         return fetch_work(client, value)
     if kind != "doi":
         raise ValueError(f"kind must be 'openalex' or 'doi', got {kind!r}")
-    try:
-        raw = client.get(f"/works/https://doi.org/{value}")
-    except OpenAlexHTTPError:
-        return None
-    return parse_work(raw)
+    return _get_work(client, f"https://doi.org/{value}")
 
 
 def fetch_new_works(
@@ -895,6 +988,8 @@ def fetch_new_works(
     max_pages: int = 5,
     exclude_types: set[str] | frozenset[str] | None = None,
     problems: list[str] | None = None,
+    until=None,
+    newest_first: bool = False,
 ) -> list[PaperRecord]:
     """Query OpenAlex for works published since ``since`` relevant to a profile.
 
@@ -910,9 +1005,17 @@ def fetch_new_works(
       at :data:`_MAX_AUTHOR_ORCIDS_PER_QUERY`), one page per chunk whatever
       ``max_pages`` is, to keep the OpenAlex cost bounded.
 
-    ``since`` is a ``datetime.date`` or a ``YYYY-MM-DD`` string. Pagination is
+    ``since`` is a ``datetime.date`` or a ``YYYY-MM-DD`` string; ``until``, in
+    the same form, adds an upper publication-date bound. Pagination is
     cursor-based, capped at ``max_pages`` pages per query mode; each page is
-    one billed call whatever ``per_page`` is (OpenAlex's max is 100). Raw results run through
+    one billed call whatever ``per_page`` is (OpenAlex's max is 100).
+
+    With no sort, OpenAlex returns the most-cited works first, so a query that
+    hits ``max_pages`` gets the same well-cited works every time and reaches
+    new, uncited ones last, if at all. ``newest_first`` sorts every query by
+    publication date, newest first, so a capped query keeps the newest. Pair
+    it with ``until``: otherwise works dated in the future sort ahead of
+    everything, in every run, until their date passes. Raw results run through
     :func:`parse_work`, so callers get ``PaperRecord`` objects; unusable works
     (no title/year) are dropped.
 
@@ -945,15 +1048,16 @@ def fetch_new_works(
     if exclude_types is None:
         exclude_types = DEFAULT_EXCLUDE_TYPES
     drop_types = {t.strip().lower() for t in exclude_types if t and t.strip()}
-    queries = _new_works_queries(since, topics, seed_work_ids, drop_types, author_orcids)
+    queries = _new_works_queries(since, topics, seed_work_ids, drop_types, author_orcids, until)
     type_clause = _type_clause(drop_types)
     seeds = {str(s).rsplit("/", 1)[-1] for s in (seed_work_ids or []) if s}
+    sort = "publication_date:desc" if newest_first else None
 
     by_key: dict[str, PaperRecord] = {}
 
     def collect(kind: str, filt: str) -> None:
         pages = 1 if kind == "followed" else max_pages
-        for raw in _iter_work_results(client, filt, per_page=per_page, max_pages=pages):
+        for raw in _iter_work_results(client, filt, per_page=per_page, max_pages=pages, sort=sort):
             rec = _accept_new_work(raw, drop_types)
             if rec is None:
                 continue
@@ -1020,10 +1124,16 @@ def _new_works_queries(
     seed_work_ids: list[str] | None,
     drop_types: set[str],
     author_orcids: list[str] | None = None,
+    until=None,
 ) -> list[tuple[str, str]]:
     """``(kind, filter)`` per query mode: topic ids, free text, cites, then followed authors."""
-    since_str = since.isoformat() if hasattr(since, "isoformat") else str(since)
-    base_filter = f"from_publication_date:{since_str}"
+
+    def iso(d) -> str:
+        return d.isoformat() if hasattr(d, "isoformat") else str(d)
+
+    base_filter = f"from_publication_date:{iso(since)}"
+    if until is not None:
+        base_filter += f",to_publication_date:{iso(until)}"
     type_clause = _type_clause(drop_types)
 
     queries: list[tuple[str, str]] = []
@@ -1049,11 +1159,14 @@ def _iter_work_results(
     *,
     per_page: int,
     max_pages: int,
+    sort: str | None = None,
 ):
     """Yield each raw work of a cursor-paged query, capped at ``max_pages``."""
     cursor = "*"
     for _ in range(max_pages):
         params = {"filter": filt, "per-page": per_page, "cursor": cursor}
+        if sort:
+            params["sort"] = sort
         page = client.get("/works", params)
         yield from page.get("results") or []
         cursor = (page.get("meta") or {}).get("next_cursor")
@@ -1167,11 +1280,14 @@ def _accept_new_work(raw: dict, drop_types: set[str]) -> PaperRecord | None:
 
 __all__ = [
     "DEFAULT_EXCLUDE_TYPES",
+    "INFERRED_WEIGHT_FACTOR",
+    "WorkMeta",
     "authorship_evidence",
     "decode_abstract_inverted_index",
     "fetch_author_works",
     "fetch_new_works",
     "fetch_work",
+    "fetch_work_meta",
     "match_papers",
     "normalize_title",
     "search_work_by_title",
@@ -1184,4 +1300,5 @@ __all__ = [
     "topic_score",
     "to_work_dict",
     "to_normalized_dict",
+    "work_mesh",
 ]

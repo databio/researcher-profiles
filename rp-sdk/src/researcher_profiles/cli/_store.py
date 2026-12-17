@@ -97,7 +97,7 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
         "--include-binary",
         action="store_true",
         dest="include_binary",
-        help="Store binary artifact bodies too (.cache/embeddings.sqlite can be tens of MB)",
+        help="Store binary artifact bodies too (vectors are stored either way)",
     )
 
     d_pull = _db_common(
@@ -238,7 +238,7 @@ def _db_pull(store, url: str, args: argparse.Namespace) -> int:
         prof = store.get(args.ref)
         rid, slug = prof.rid, prof.slug
         dest = Path(args.to) if args.to else Path(slug)
-        out = store.export_directory(prof.profile_id, dest, with_build=args.with_build)
+        out = store.export_folder(prof.profile_id, dest, with_build=args.with_build).root
     except ProfileNotFoundError as e:
         print(f"rp db pull: {e}", file=sys.stderr)
         return EXIT_USAGE

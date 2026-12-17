@@ -103,7 +103,9 @@ export function groupInterests(
 export function sourceOf(e: ResearchInterest): string {
   if (e.method === "declared") return "you said";
   if (e.method === "imported") return "imported";
-  if (e.generator.startsWith("openalex-topics")) return "from papers";
+  if (e.generator.startsWith("openalex-topics") || e.generator.startsWith("pubmed-mesh")) {
+    return "from papers";
+  }
   if (e.generator.startsWith("llm")) return "AI guess";
   return "inferred";
 }

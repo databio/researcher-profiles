@@ -16,6 +16,7 @@ from researcher_profiles.build_state import (
 )
 from researcher_profiles.errors import ProfileWriteError, WriteHookError
 from researcher_profiles.profile.cite import _paper_to_citation
+from researcher_profiles.profile.folder import ProfileFolder
 from researcher_profiles.profile.storage import ArtifactStorage
 from researcher_profiles.profile.write_unit import WriteContext
 from researcher_profiles.publish import plan_profile_export
@@ -244,7 +245,7 @@ class TestManifest:
         # Write the manifest back so effective_tiers sees it, then check a
         # public export ships every flat embedding file.
         ResearcherProfile.from_files(p).build_manifest(write=True)
-        shipped = set(plan_profile_export(p, "public").files)
+        shipped = set(plan_profile_export(ProfileFolder(p), "public").files)
         assert {
             "embeddings/index.json",
             "embeddings/st-all-minilm-l6-v2.bin",
@@ -655,6 +656,9 @@ class DictStorage(ArtifactStorage):
         self.store.get("summaries", {}).pop(paper_id, None)
 
     # Raw bodies
+
+    def held(self):
+        return {p: len(t) for p, t in (self.store.get("artifacts") or {}).items()}
 
     def write_artifact(
         self,

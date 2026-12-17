@@ -21,13 +21,14 @@ install can import the SQL store (``test_guardrails.py::TestImportCost``).
 import hashlib
 import json
 import logging
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 from sqlmodel import Session, select
 
 from ...errors import CapabilityUnavailableError
+from ...schema import FLAT_INDEX_URL
 from ...schema.jsonld import canonical_dumps
+from ...schema.manifest import flat_index_paths
 from ..db import ArtifactRow, ChunkVectorRow, ProfileRow, ProfileVectorRow
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -36,11 +37,6 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from ...profile import ResearcherProfile
 
 logger = logging.getLogger(__name__)
-
-#: The published flat form's manifest address. Its stored body is the metadata
-#: base :func:`flat_bytes` rebuilds from (it carries the probe, which no column
-#: holds), while the numbers come from the vector rows.
-FLAT_INDEX_URL = "embeddings/index.json"
 
 #: Errors a source profile's bytes may fail with. A profile with no readable
 #: index is not an error: it simply contributes no vector rows.
@@ -158,10 +154,7 @@ def _from_flat(profile: "ResearcherProfile"):
     index_json = storage.artifact_bytes(FLAT_INDEX_URL)
     if not index_json:
         return None
-    index = json.loads(index_json)
-    name = str(index["file"])
-    blob = storage.artifact_bytes(f"embeddings/{name}")
-    chunks_json = storage.artifact_bytes(f"embeddings/{Path(name).stem}.chunks.json")
+    blob, chunks_json = map(storage.artifact_bytes, flat_index_paths(json.loads(index_json)))
     if not blob or not chunks_json:
         return None
 
@@ -222,7 +215,7 @@ def flat_bytes(s: Session, profile_id: int) -> Optional[tuple[bytes, bytes, byte
     """``(index_json, blob, chunks_json)`` for ``profile_id``, or ``None``.
 
     The stored ``embeddings/index.json`` is the metadata base when present
-    (it carries the probe vector); ``dim``, ``count``, ``rows`` and ``sha256``
+    (it carries the probe vector, which no column holds); ``dim``, ``count``, ``rows`` and ``sha256``
     are always recomputed from the rows.
     """
     rows = chunk_rows(s, profile_id)

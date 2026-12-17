@@ -103,8 +103,9 @@ built index into `rp_chunk_vectors` / `rp_profile_vectors` every time, because a
 queryable vector is not a file body.
 
 `store.import_directory(path)` is sugar for the same thing from a directory, and
-`store.commit_directory(slug, staging)` is the ingest primitive an upload path
-uses.
+`store.commit_folder(slug, folder)` is the ingest primitive an upload path uses.
+It takes a `ProfileFolder`, the class that opens profile files by `ProfilePath`
+and follows no link; `api.upload.unpack_archive` fills one from a tarball.
 
 ## Load a profile back
 
@@ -141,7 +142,7 @@ store.vector_index("jane-doe").search("chromatin accessibility", k=5)
 ## Pull a directory back out
 
 ```python
-store.export_directory("jane-doe", "./pulled/jane-doe")
+store.export_folder("jane-doe", "./pulled/jane-doe")
 ```
 
 This writes `profile.jsonld` from the stored document, every artifact body to
@@ -226,10 +227,11 @@ cannot be read, not merely because the backend is SQL.
 `/api/v1/match` works on a SQL store directly, with no temp directory: the
 match manager ranks over `rp_chunk_vectors` and `rp_profile_vectors`.
 
-Ingest is where vectors enter. `commit_directory` shreds a staged
-`.cache/embeddings.sqlite` into those tables and reports `indexed=True`; pass
-`build_missing_index=True` to build one first when the staged profile has none.
-A profile ingested without an index is hosted but unrankable, and `/match`
+Vectors enter in two ways. `commit_folder` shreds the flat index under
+`embeddings/` into those tables, or, with `build_index=True`, an index it builds
+itself; it deletes a `.cache/embeddings.sqlite` that came with the folder.
+`refresh_vectors` embeds the stored text again, private text included. (`put` and
+`import_directory`, which read your own directory, use your own index.) A profile ingested without an index is hosted but unrankable, and `/match`
 answers 503 saying exactly that rather than returning an empty list. The server
 still has to embed the *query*, so a deployment with no encoder fails loudly
 there.

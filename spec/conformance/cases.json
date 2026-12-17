@@ -45,6 +45,26 @@
       }
     },
     {
+      "dir": "valid/interest-signals",
+      "description": "The ada-lovelace profile with the interest signals a host may add: a private seed list (sources/seed_papers.jsonld), a private not-interested list (sources/not_interested_papers.jsonld) holding one feed_downvote entry, and two inferred research interests, one from paper counts (evidence.share, no weight) and one from votes (a weight and the generator that made it).",
+      "cli": {
+        "valid": true
+      },
+      "explorer": {
+        "valid": true
+      }
+    },
+    {
+      "dir": "valid/private-documents",
+      "description": "The ada-lovelace profile with one private document (sources/private_documents.jsonld): a manuscript held as a title and a summary, with its manifest entry at tier private.",
+      "cli": {
+        "valid": true
+      },
+      "explorer": {
+        "valid": true
+      }
+    },
+    {
       "dir": "invalid/profile-missing-name",
       "description": "profile.jsonld omits the required `name`, so ProfileDocument validation fails with a Pydantic `missing` error.",
       "cli": {
@@ -90,6 +110,32 @@
       }
     },
     {
+      "dir": "invalid/seed-without-identity",
+      "description": "sources/seed_papers.jsonld holds an entry with neither an openalex_id nor a doi, so SeedPapersDocument validation fails. The explorer fetches the file for reachability but does not read seed lists, so it does not flag this.",
+      "cli": {
+        "valid": false,
+        "expect_fail": [
+          "value_error"
+        ]
+      },
+      "explorer": {
+        "valid": true
+      }
+    },
+    {
+      "dir": "invalid/private-document-too-short",
+      "description": "sources/private_documents.jsonld holds a document whose summary (`abstract`) is under 200 characters, so PrivateDocumentsDocument validation fails. The explorer fetches the file for reachability but does not read private documents, so it does not flag this.",
+      "cli": {
+        "valid": false,
+        "expect_fail": [
+          "string_too_short"
+        ]
+      },
+      "explorer": {
+        "valid": true
+      }
+    },
+    {
       "dir": "invalid/dangling-artifact",
       "description": "profile.jsonld's manifest declares a hasPart entry (a paper_fulltext) whose contentUrl file does not exist on disk. The CLI's cross-artifact checks flag it (manifest_drift + content_url_missing); the explorer's artifact-reachability check flags the unresolvable contentUrl.",
       "cli": {
@@ -99,6 +145,22 @@
         "valid": false,
         "expect_fail": [
           "artifact-reachable"
+        ]
+      }
+    },
+    {
+      "dir": "invalid/content-url-not-plain",
+      "description": "A manifest entry whose contentUrl holds a \".\" segment: sources/summaries/./lovelace1843notes.summary.md. The file it resolves to exists, so only the contentUrl rule catches it: the pattern in the profile schema, which both validators read.",
+      "cli": {
+        "valid": false,
+        "expect_fail": [
+          "value_error"
+        ]
+      },
+      "explorer": {
+        "valid": false,
+        "expect_fail": [
+          "content-urls"
         ]
       }
     },

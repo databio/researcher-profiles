@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 2
 
-    app = create_app(store, token=token)
+    app = create_app(store, token=token, refresh_vectors_on_push=True)
     uvicorn.run(app, host=args.host, port=args.port)
     return 0
 

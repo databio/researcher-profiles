@@ -105,8 +105,9 @@ privacy tier instead of handing over the full record. Keeping the two as
 separate functions means the tier cannot be bypassed by passing the wrong one.
 
 The server swaps the profile into place atomically. The pushed profile is
-immediately visible to `GET /api/v1/profiles` with no server restart. If
-`.cache/embeddings.sqlite` was included it is also visible to `/api/v1/match`.
+immediately visible to `GET /api/v1/profiles` with no server restart. If the
+flat index under `embeddings/` was included it is also visible to
+`/api/v1/match`.
 See the
 [API reference](../reference/api.md#put-apiv1profilesslug) for validation
 rules and the size cap.
@@ -114,8 +115,8 @@ rules and the size cap.
 ## How the server answers lists
 
 Every list route answers one page as `{results, pagination, note}`.
-`GET /api/v1/profiles` and `.../seed-papers` page by number (`page`,
-`page_size`); `.../papers` pages by token (`page_token`, and
+`GET /api/v1/profiles`, `.../seed-papers` and `.../not-interested-papers` page by
+number (`page`, `page_size`); `.../papers` pages by token (`page_token`, and
 `pagination.next_page_token` in the answer). An oversized `page_size` is
 lowered to the route's maximum, never refused, and `note` says so. A query
 parameter the route does not know is a `400`, so a mistyped filter fails

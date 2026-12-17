@@ -32,6 +32,7 @@ def _normalize(v: np.ndarray) -> np.ndarray:
 
 #: An authored paper counts as this many interest seeds in the centroid blend:
 #: an authored paper is evidence of sustained work, a seed is one paste or click.
+#: A private document counts as one seed.
 AUTHORED_PAPER_WEIGHT = 3
 
 #: Whenever the person has any authored paper, seeds never exceed this share of
@@ -39,18 +40,20 @@ AUTHORED_PAPER_WEIGHT = 3
 SEED_SHARE_CAP = 0.4
 
 #: Bumped whenever the centroid rule changes, so cached centroids recompute.
-CENTROID_RULE = "blend-v1"
+CENTROID_RULE = "blend-v2"
 
-#: Chunk source types that count as an interest seed in :func:`blend_centroid`.
-SEED_SOURCE_TYPES = frozenset({"seed_abstract"})
+#: Chunk source types on the seed side of :func:`blend_centroid`: what the
+#: person says they want, next to what they have published.
+SEED_SOURCE_TYPES = frozenset({"seed_abstract", "private_document"})
 
 
 def seed_share(n_auth: int, n_seed: int, *, has_authored_chunks: bool) -> float:
     """The weight seeds get in the centroid, in ``[0, 1]``.
 
     ``n_auth`` counts distinct authored papers (``PAPER_CHUNK_TYPES`` source
-    ids), ``n_seed`` distinct seeds. ``has_authored_chunks`` is whether any
-    non-seed chunk exists at all (papers, or a narrative with no papers).
+    ids), ``n_seed`` distinct seeds and private documents.
+    ``has_authored_chunks`` is whether any non-seed chunk exists at all (papers,
+    or a narrative with no papers).
 
     Worked examples:
 
@@ -79,7 +82,8 @@ def blend_centroid(vectors: np.ndarray, metas: list[dict]) -> np.ndarray:
 
     ``metas`` carries ``source_type`` and ``source_id`` per row of ``vectors``.
     ``A`` is the mean of every non-seed chunk vector; ``S`` the mean over seeds
-    of each seed's own mean (one vote per seed, however long its abstract).
+    of each seed's own mean: one vote per seed paper and one per private
+    document, however long its text.
     With no seed chunks the result is the plain normalized mean, the rule
     before seeds existed. Otherwise it is ``unit((1 - w) * unit(A) + w * unit(S))``
     with ``w`` from :func:`seed_share`. Blending the two unit means stops a
@@ -90,14 +94,15 @@ def blend_centroid(vectors: np.ndarray, metas: list[dict]) -> np.ndarray:
     vecs = np.asarray(vectors, dtype=np.float32)
     if vecs.ndim != 2 or vecs.shape[0] == 0:
         raise ValueError("blend_centroid needs at least one vector")
-    seed_rows: dict[str, list[int]] = {}
+    # Keyed by type too: a document's id could equal a seed's.
+    seed_rows: dict[tuple[str, str], list[int]] = {}
     auth_rows: list[int] = []
     auth_papers: set[str] = set()
     for i, m in enumerate(metas):
         st = m.get("source_type")
         sid = str(m.get("source_id"))
         if st in SEED_SOURCE_TYPES:
-            seed_rows.setdefault(sid, []).append(i)
+            seed_rows.setdefault((st, sid), []).append(i)
         else:
             auth_rows.append(i)
             if st in PAPER_CHUNK_TYPES:

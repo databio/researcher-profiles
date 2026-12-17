@@ -6,7 +6,7 @@ Python SDK and CLI for loading, validating, querying, serving, and storing resea
 
 The two Python packages (`scholarcore` and `rp-sdk`) are not on PyPI yet.
 Install both from a checkout, `scholarcore` first, because `rp-sdk` depends on
-it.
+it. They need Linux or macOS.
 
 ```bash
 git clone https://github.com/databio/researcher-profiles.git

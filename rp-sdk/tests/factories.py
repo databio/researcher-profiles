@@ -174,6 +174,31 @@ def write_raw_profile(profile_dir: Path, doc: dict) -> Path:
     return path
 
 
+#: A private document's title and summary. Each carries a word used nowhere
+#: else, so finding either word in an output means the document reached it. The
+#: summary also names :data:`CONCEPT_WORDS`, so it is a near neighbour of a query.
+PRIVATE_TITLE = "Aims for the quokkazoic renewal"
+PRIVATE_TEXT = " ".join(
+    ["We propose that zyxwvutin opens chromatin accessibility at enhancers."] * 4
+)
+PRIVATE_MARKS = ("quokkazoic", "zyxwvutin")
+
+
+def private_document(doc_id: str = "dabc123", **fields: Any):
+    """One valid ``PrivateDocumentRecord``."""
+    from researcher_profiles.schema import PrivateDocumentRecord
+
+    return PrivateDocumentRecord.model_validate(
+        {
+            "doc_id": doc_id,
+            "title": PRIVATE_TITLE,
+            "abstract": PRIVATE_TEXT,
+            "kind": "specific_aims",
+            **fields,
+        }
+    )
+
+
 def break_papers(profile_dir: Path) -> Path:
     """Make ``sources/papers.jsonld`` schema-invalid, leaving the tree intact."""
     path = profile_dir / "sources" / "papers.jsonld"

@@ -16,14 +16,20 @@ from researcher_profiles.schema import (
     CareerStage,
     GrantRecord,
     GrantsDocument,
+    NotInterestedPaperRecord,
     PaperRecord,
     PapersDocument,
+    PrivateDocumentsDocument,
     ProfileDocument,
+    SeedPaperRecord,
     SeedPapersDocument,
+    listed_paper_id,
 )
 from researcher_profiles.schema.jsonld import KEY_ORDER, canonical_dumps, canonicalize
 from researcher_profiles.schema_export import build_schemas, export_schemas
 from researcher_profiles.validate import _SCHEMA_MODELS, schema_fingerprint
+
+from .factories import PRIVATE_MARKS, PRIVATE_TEXT, PRIVATE_TITLE, private_document
 
 ORCID = "0000-0002-1825-0097"
 LOCAL = "local:charles-darwin-a3f19c"
@@ -165,7 +171,7 @@ class TestSchemaExport:
     def test_schema_fingerprint_pinned_to_golden(self):
         """A change here is a contract change: update this golden and re-export ``schemas/`` together."""
         assert schema_fingerprint() == (
-            "461d558da430946354718567971d38be0de01c1bdd9797de612d57250a1724f5"
+            "9feef432c82c38a4de817496a612c99773a0e46e215106c0e5d6e9189aa5d2e5"
         )
 
     def test_exported_schema_accepts_what_the_model_writes(self, schemas):
@@ -531,14 +537,49 @@ def test_a_preprint_links_to_its_journal_version_under_dcterms_is_version_of():
     assert term == {"@id": "dcterms:isVersionOf", "@type": "@id"}
 
 
-class TestSeedPaperRecord:
-    """An interest seed is lightweight metadata that can never carry authorship."""
+class TestPrivateDocumentRecords:
+    """Text out of bounds is refused, never cut, and no error quotes what it refused."""
 
-    def test_needs_an_openalex_id_or_a_doi(self):
-        from researcher_profiles.schema import SeedPaperRecord
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            pytest.param("abstract", PRIVATE_TEXT[:199], id="summary-too-short"),
+            pytest.param("abstract", PRIVATE_TEXT * 30, id="summary-too-long"),
+            pytest.param("abstract", PRIVATE_TEXT + "\x00", id="summary-is-binary"),
+            pytest.param("abstract", "%PDF-1.7 " + PRIVATE_TEXT, id="summary-is-a-pdf"),
+            pytest.param("title", "  ", id="no-title"),
+            pytest.param("title", PRIVATE_TITLE * 20, id="title-too-long"),
+            pytest.param("doc_id", "../quokkazoic", id="id-is-a-path"),
+            pytest.param("kind", "quokkazoic", id="unknown-kind"),
+        ],
+    )
+    def test_a_bad_field_is_refused_without_quoting_it(self, field, value):
+        with pytest.raises(ValueError) as e:
+            private_document(**{field: value})
+        for mark in PRIVATE_MARKS:
+            assert mark not in str(e.value)
 
+    def test_the_collection_checks_a_record_that_was_copied(self):
+        """``model_copy`` skips validation, so the list must not trust the instance."""
+        shortened = private_document().model_copy(update={"abstract": "Too short."})
+        with pytest.raises(ValueError, match="abstract"):
+            PrivateDocumentsDocument(has_part=[shortened])
+
+    def test_round_trips_with_its_fragment_id(self):
+        rec = private_document("d1a2b3", added_at="2026-11-02T08:30:00Z")
+        node = PrivateDocumentsDocument(has_part=[rec]).model_dump(mode="json")["hasPart"][0]
+        assert (node["@type"], node["@id"]) == ("DigitalDocument", "#private-document/d1a2b3")
+        [back] = PrivateDocumentsDocument.model_validate({"hasPart": [node]}).has_part
+        assert (back.name, back.abstract, back.added_at) == (rec.name, rec.abstract, rec.added_at)
+
+
+class TestListedPaperRecords:
+    """A seed or a not-interested paper is lightweight metadata that can never carry authorship."""
+
+    @pytest.mark.parametrize("model", [SeedPaperRecord, NotInterestedPaperRecord])
+    def test_needs_an_openalex_id_or_a_doi(self, model):
         with pytest.raises(ValueError, match="OpenAlex id or a DOI"):
-            SeedPaperRecord.model_validate({"title": "No identity"})
+            model.model_validate({"title": "No identity"})
 
     @pytest.mark.parametrize(
         ("given", "field", "expected", "seed_id"),
@@ -560,14 +601,17 @@ class TestSeedPaperRecord:
         ],
     )
     def test_identifiers_are_normalized(self, given, field, expected, seed_id):
-        from researcher_profiles.schema import SeedPaperRecord
+        from researcher_profiles.schema._sources import listed_paper_id_from_node
 
         rec = SeedPaperRecord.model_validate({"title": "T", **given})
         assert getattr(rec, field) == expected
         assert rec.seed_id == seed_id
+        # One identity, however it is reached: the index keys chunks by the raw node's.
+        assert NotInterestedPaperRecord.model_validate({"title": "T", **given}).entry_id == seed_id
+        assert listed_paper_id(rec.openalex_id, rec.doi) == seed_id
+        assert listed_paper_id_from_node(given) == seed_id
 
     def test_abstract_is_capped(self):
-        from researcher_profiles.schema import SeedPaperRecord
         from researcher_profiles.schema._sources import SEED_ABSTRACT_MAX
 
         rec = SeedPaperRecord.model_validate(
@@ -576,8 +620,6 @@ class TestSeedPaperRecord:
         assert len(rec.abstract) == SEED_ABSTRACT_MAX
 
     def test_from_paper_drops_authorship_and_full_record_fields(self):
-        from researcher_profiles.schema import SeedPaperRecord
-
         paper = PaperRecord.model_validate(
             {
                 "paper_id": "smith2020",

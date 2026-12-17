@@ -21,6 +21,7 @@ from researcher_profiles.client import (
 )
 from researcher_profiles.embeddings.cache import SearchHit
 from researcher_profiles.models.results import Match, MatchEvidence
+from researcher_profiles.profile.folder import ProfileFolder
 from researcher_profiles.schema import ProfileDocument, Proof
 from researcher_profiles.store import FilesystemProfileStore
 from researcher_profiles.store.db import ProfileRow
@@ -494,11 +495,11 @@ class TestRegistryProofsServed:
         )
         store.merge_into(
             "lee",
-            staged,
+            ProfileFolder(staged),
             survivor_ref="ada",
             survivor_rid=_PROOF_ORCID,
             survivor_slug="ada",
-            build_missing_index=False,
+            build_index=False,
         )
         c = make_api_client(store)
         c.app.state.hooks.registry_proofs = lambda rid: (
@@ -940,32 +941,32 @@ class TestServedLinksResolve:
         )
 
 
+@pytest.mark.parametrize("route", ["seed-papers", "not-interested-papers"])
 class TestSeedPaperRoutes:
-    """The ``seed-papers`` routes: interest, never works, private by default."""
+    """The ``seed-papers`` and ``not-interested-papers`` routes: never works, private by default."""
 
-    def test_add_list_remove(self, make_api_client, fixture_profiles_root):
+    def test_add_list_remove(self, make_api_client, fixture_profiles_root, route):
         c = make_api_client(fixture_profiles_root(SLUG), token="secret-token")
         op = {"Authorization": "Bearer secret-token"}
+        url = f"/api/v1/profiles/{SLUG}/{route}"
         r = c.post(
-            f"/api/v1/profiles/{SLUG}/seed-papers",
-            json={"records": [{"title": "A seed", "doi": "10.1093/seed.1"}]},
-            headers=op,
+            url, json={"records": [{"title": "A paper", "doi": "10.1093/listed.1"}]}, headers=op
         )
         assert r.status_code == 201, r.text
-        assert r.json()["added"] == ["doi:10.1093/seed.1"]
+        assert r.json()["added"] == ["doi:10.1093/listed.1"]
 
-        assert c.get(f"/api/v1/profiles/{SLUG}/seed-papers").status_code == 404
-        listed = c.get(f"/api/v1/profiles/{SLUG}/seed-papers", headers=op).json()
-        assert [s["title"] for s in listed["results"]] == ["A seed"]
+        assert c.get(url).status_code == 404
+        listed = c.get(url, headers=op).json()
+        assert [s["title"] for s in listed["results"]] == ["A paper"]
 
-        r = c.delete(f"/api/v1/profiles/{SLUG}/seed-papers/doi:10.1093/seed.1", headers=op)
+        r = c.delete(f"{url}/doi:10.1093/listed.1", headers=op)
         assert r.status_code == 200, r.text
-        assert c.get(f"/api/v1/profiles/{SLUG}/seed-papers", headers=op).json()["results"] == []
+        assert c.get(url, headers=op).json()["results"] == []
 
-    def test_a_malformed_body_is_a_400(self, make_api_client, fixture_profiles_root):
+    def test_a_malformed_body_is_a_400(self, make_api_client, fixture_profiles_root, route):
         c = make_api_client(fixture_profiles_root(SLUG), token="secret-token")
         r = c.post(
-            f"/api/v1/profiles/{SLUG}/seed-papers",
+            f"/api/v1/profiles/{SLUG}/{route}",
             json={"records": [{"title": "No id"}]},
             headers={"Authorization": "Bearer secret-token"},
         )
@@ -993,7 +994,7 @@ class TestRecordVersion:
     @pytest.mark.parametrize(
         "write",
         [
-            lambda _s, p: p.save_summary(p.papers[0].paper_id, "a new summary"),
+            lambda _s, p: p.save_summary("ada2020study", "a new summary"),
             lambda _s, p: p.delete_summary(next(iter(p.summaries))),
             lambda _s, p: p.save_papers([p.papers[0].model_copy(update={"title": "Renamed"})]),
             lambda _s, p: p.save_papers(p.papers[1:]),

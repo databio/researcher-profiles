@@ -82,13 +82,6 @@ class _SiteStage:
             path.write_text(content, encoding="utf-8")
         self._staged.append(rel)
 
-    def copy(self, rel: str, src: Path) -> None:
-        """Stage a copy of the file at ``src`` at relative path ``rel``."""
-        path = self._files / rel
-        path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(src, path)
-        self._staged.append(rel)
-
     def commit(self) -> None:
         """Move every staged file onto its final path, or restore what was there."""
         done: list[tuple[Path, Path | None]] = []

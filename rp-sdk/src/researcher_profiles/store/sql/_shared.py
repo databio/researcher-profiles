@@ -10,6 +10,7 @@ from sqlalchemy import bindparam, delete, insert
 from sqlalchemy import inspect as sa_inspect
 from sqlmodel import Session, select
 
+from ...schema import GRANTS_URL, PAPERS_URL, SUMMARY_SUFFIX
 from ...schema.jsonld import canonical_dumps
 from ...schema.manifest import is_text_artifact
 from ..db import ArtifactRow, BuildStateRow, GrantRow, PaperRow
@@ -17,14 +18,7 @@ from ..db import ArtifactRow, BuildStateRow, GrantRow, PaperRow
 #: Manifest addresses whose bytes are regenerated from the relational tables
 #: rather than stored as an artifact body. Their rows carry ``rendered=True``,
 #: a NULL body, and the collection ``envelope``.
-PAPERS_URL = "sources/papers.jsonld"
-GRANTS_URL = "sources/grants.jsonld"
 RENDERED_URLS = (PAPERS_URL, GRANTS_URL)
-
-SOUL_URL = "personality/SOUL.md"
-EXPERTISE_URL = "personality/expertise.md"
-CITATIONS_URL = "sources/citations.json"
-SUMMARY_SUFFIX = ".summary.md"
 
 #: Manifest roles naming a paper summary.
 SUMMARY_ROLES = frozenset({"paper_summary"})

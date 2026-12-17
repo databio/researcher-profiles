@@ -27,6 +27,7 @@ except ImportError:  # pragma: no cover - the vectors extra is optional
 
 from ..env import RETIRED_ENV_VARS
 from ..models.api import HealthResponse
+from ..profile.folder import ProfileFolder
 from ..store import ProfileStore, build_store
 from ..store.config import DATABASE_URL_ENV_VAR, PROFILES_ROOT_ENV_VAR
 from ._errors import install_service_errors
@@ -64,6 +65,7 @@ def create_app(
     *,
     max_upload_bytes: Optional[int] = None,
     accept_fulltext: Optional[bool] = None,
+    refresh_vectors_on_push: bool = False,
     pre_commit_hooks: Optional[Sequence[Any]] = None,
 ) -> FastAPI:
     """Build a FastAPI app over a :class:`~researcher_profiles.store.ProfileStore`.
@@ -99,6 +101,10 @@ def create_app(
         touches the profiles root. This is the copyright boundary on the way
         in, so the registry does not rely on clients excluding the text.
         Enable it only on a private registry entitled to hold the corpus.
+    refresh_vectors_on_push:
+        Whether a push is followed, after the answer is sent, by
+        ``store.refresh_vectors``. Until then search runs over the public text
+        the pushed flat form covers. Off for a host that schedules its own.
     pre_commit_hooks:
         Callables run inside every profile write, before commit; each takes
         one :class:`~researcher_profiles.profile.WriteContext` and a raise
@@ -107,6 +113,7 @@ def create_app(
         them. See
         :meth:`researcher_profiles.profile.ResearcherProfile.write_unit`.
     """
+    ProfileFolder.require_support()
     if not isinstance(store, ProfileStore):
         raise TypeError(
             f"create_app() takes a ProfileStore, got {type(store).__name__}. "
@@ -131,6 +138,7 @@ def create_app(
     if accept_fulltext is None:
         accept_fulltext = _env_flag("RESEARCHER_PROFILES_ACCEPT_FULLTEXT")
     app.state.accept_fulltext = accept_fulltext
+    app.state.refresh_vectors_on_push = refresh_vectors_on_push
     # Host seams; see ``api.hooks``.
     app.state.hooks = Hooks()
     app.state.service = Service(store, app.state.hooks, open_mode=not app.state.token)
@@ -323,6 +331,7 @@ def _build_default_app() -> FastAPI:
         build_store(),
         token=os.environ.get("RESEARCHER_PROFILES_TOKEN") or None,
         max_upload_bytes=int(max_mb) * 1024 * 1024 if max_mb else None,
+        refresh_vectors_on_push=True,
     )
 
 

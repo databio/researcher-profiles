@@ -355,7 +355,7 @@ rp db rm <rid|slug>          [--database-url URL] [--json]
 |---|---|
 | `--database-url` | Store URL. Default: `$RESEARCHER_PROFILES_DATABASE_URL`. |
 | `--root` (`push`) | Profiles root to read from. Default: the resolved cache. |
-| `--include-binary` (`push`) | Store binary artifact bodies too (`.cache/embeddings.sqlite` can be tens of MB). |
+| `--include-binary` (`push`) | Store binary artifact bodies too. Vectors are stored either way; `.cache/embeddings.sqlite` never is. |
 | `--to` (`pull`) | Destination directory. Default: `./<slug>`. |
 | `--with-build` (`pull`) | Also write the build sidecar, which is never part of the published record. |
 
@@ -387,8 +387,9 @@ is configured, `1` when at least one profile failed to push.
 Upload a built profile directory to a remote API server
 (`PUT /api/v1/profiles/{slug}`). The directory's contents are tarred
 (dotfiles like `.archive/` excluded) and swapped into place atomically on the
-server; the profile is immediately listable, and matchable when it includes a
-built `.cache/embeddings.sqlite`.
+server; the profile is immediately listable, and matchable when it includes the
+flat index under `embeddings/` (`rp export-embeddings` writes it). `.cache/`
+stays on this machine: the server builds its own index.
 
 Every push first diffs the server's manifest against the manifest this push
 would commit, and refuses to delete anything the server holds unless you pass

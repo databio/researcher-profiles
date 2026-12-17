@@ -29,6 +29,10 @@ from typing import TYPE_CHECKING, Any, NoReturn, Optional
 
 from ..errors import ProfileWriteError
 from ..profile import ResearcherProfile
+from ..profile.folder import ProfileFolder
+from ..schema import FLAT_INDEX_URL, PROFILE_DOCUMENT, ProfilePath
+from ..schema.manifest import flat_index_paths
+from ..utils.paths import CACHE_DIRNAME
 from ._analytics import _AnalyticsAccessors
 from .hooks import _HookedStore
 from .protocol import IngestResult, ProfileNotFoundError, ProfileRef
@@ -253,25 +257,10 @@ class HttpProfileStore(_HookedStore, _AnalyticsAccessors):
             )
         return raw
 
-    def held_artifacts(self, ref: str) -> dict[str, int | None]:
-        """Every manifest entry: a static host publishes what its manifest lists.
-
-        Not checked per body: a static site that lists a file and 404s on it
-        is broken, not withholding.
-        """
-        return {part.content_url: part.bytes for part in self.get(ref).manifest()}
-
-    def artifact_bytes(self, ref: str, content_url: str) -> bytes:
-        """One artifact's bytes, addressed by its ``contentUrl``.
-
-        Refuses a ``contentUrl`` that climbs out of the profile prefix, so a
-        manifest cannot point this store at an unrelated part of the host.
-        """
+    def artifact_bytes(self, ref: str, content_url: ProfilePath) -> bytes:
+        """One artifact's bytes, addressed by its ``contentUrl``."""
         slug = self.resolve_slug(ref)
-        rel = content_url.lstrip("/")
-        if ".." in Path(rel).parts or rel.startswith(("http://", "https://")):
-            raise ProfileNotFoundError(f"artifact {content_url!r} is not inside profile {slug!r}")
-        raw = self._get(f"profiles/{slug}/{rel}")
+        raw = self._get(f"profiles/{slug}/{content_url}")
         if raw is None:
             raise ProfileNotFoundError(
                 f"artifact {content_url!r} of profile {slug!r} is not published"
@@ -316,21 +305,20 @@ class HttpProfileStore(_HookedStore, _AnalyticsAccessors):
         from ..embeddings._sqlite import IndexNotBuiltError
         from ..embeddings.flat import FlatEmbeddingIndex
 
-        base = f"profiles/{slug}/embeddings"
-        index_json = self._get(f"{base}/index.json")
+        base = f"profiles/{slug}"
+        index_json = self._get(f"{base}/{FLAT_INDEX_URL}")
         if index_json is None:
             raise IndexNotBuiltError(
                 f"profile {slug!r} at {self.base_url} publishes no embeddings/index.json; "
                 "it was built without a searchable index, or every chunk was private"
             )
-        index = json.loads(index_json)
-        blob = self._get(f"{base}/{index['file']}")
-        chunks_name = Path(str(index["file"])).stem + ".chunks.json"
-        chunks_json = self._get(f"{base}/{chunks_name}")
+        blob_path, chunks_path = flat_index_paths(json.loads(index_json))
+        blob = self._get(f"{base}/{blob_path}")
+        chunks_json = self._get(f"{base}/{chunks_path}")
         if blob is None or chunks_json is None:
             raise IndexNotBuiltError(
                 f"profile {slug!r} at {self.base_url} publishes an embeddings/index.json "
-                f"naming {index['file']!r}, but the blob or its chunks file is missing"
+                f"naming {blob_path}, but that file or its chunks file is missing"
             )
         idx = FlatEmbeddingIndex.from_bytes(index_json, blob, chunks_json)
         self._vector_indexes[slug] = idx
@@ -368,7 +356,7 @@ class HttpProfileStore(_HookedStore, _AnalyticsAccessors):
         if index_json is None:
             return None
         index = json.loads(index_json)
-        blob = self._get(f"collection/embeddings/{index['file']}")
+        blob = self._get(f"collection/{flat_index_paths(index)[0]}")
         if blob is None:
             logger.warning(
                 "%s publishes collection/embeddings/index.json but not %s; "
@@ -446,50 +434,38 @@ class HttpProfileStore(_HookedStore, _AnalyticsAccessors):
     def delete(self, ref: str) -> NoReturn:  # noqa: ARG002
         self._read_only("delete")
 
-    def commit_directory(
+    def commit_folder(
         self,
         slug: str,  # noqa: ARG002
-        staging: Path,  # noqa: ARG002
+        folder: ProfileFolder,  # noqa: ARG002
         *,
-        build_missing_index: bool = False,  # noqa: ARG002
+        build_index: bool = False,  # noqa: ARG002
     ) -> IngestResult:
-        self._read_only("commit_directory")
+        self._read_only("commit_folder")
 
-    def export_directory(self, ref: str, dest: Path) -> Path:
-        """Download a published profile into ``dest``. Returns ``dest``.
+    def refresh_vectors(self, ref: "str | int") -> bool:  # noqa: ARG002
+        self._read_only("refresh_vectors")
+
+    def export_folder(self, ref: str, dest: Path) -> ProfileFolder:
+        """Download a published profile into ``dest``.
 
         The document, every artifact its manifest names, and the flat embedding
         form: the published record (no ``.cache/``, no private sources).
         """
         slug = self.resolve_slug(ref)
-        out = Path(dest).expanduser()
-        out.mkdir(parents=True, exist_ok=True)
-        (out / "profile.jsonld").write_bytes(self.document_bytes(slug))
+        folder = ProfileFolder(Path(dest).expanduser(), create=True)
+        folder.write(PROFILE_DOCUMENT, self.document_bytes(slug))
 
-        prof = self.get(slug)
-        doc = prof.metadata
-        for part in list(doc.has_part) + list(doc.subject_of):
-            content_url = getattr(part, "content_url", None)
-            if not content_url:
+        paths = [p.content_url for p in self.get(slug).manifest()]
+        index_json = self._get(f"profiles/{slug}/{FLAT_INDEX_URL}")
+        if index_json is not None:
+            paths += [FLAT_INDEX_URL, *flat_index_paths(json.loads(index_json))]
+        for path in dict.fromkeys(paths):
+            # A cache is built here, never taken from a host.
+            if path == PROFILE_DOCUMENT or path.segments[0] == CACHE_DIRNAME:
                 continue
             try:
-                raw = self.artifact_bytes(slug, content_url)
+                folder.write(path, self.artifact_bytes(slug, path))
             except ProfileNotFoundError:
-                logger.debug("artifact %s of %s is not published", content_url, slug)
-                continue
-            target = out / content_url
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(raw)
-
-        index_json = self._get(f"profiles/{slug}/embeddings/index.json")
-        if index_json is not None:
-            index = json.loads(index_json)
-            emb = out / "embeddings"
-            emb.mkdir(parents=True, exist_ok=True)
-            (emb / "index.json").write_bytes(index_json)
-            chunks_name = Path(str(index["file"])).stem + ".chunks.json"
-            for name in (str(index["file"]), chunks_name):
-                raw = self._get(f"profiles/{slug}/embeddings/{name}")
-                if raw is not None:
-                    (emb / name).write_bytes(raw)
-        return out
+                logger.debug("%s of %s is not published", path, slug)
+        return folder

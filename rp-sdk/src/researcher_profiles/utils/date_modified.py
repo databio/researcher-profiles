@@ -36,11 +36,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from ..schema import PROFILE_DOCUMENT
 from .clock import utc_now_iso
 
 __all__ = [
     "DATE_MODIFIED_KEY",
-    "PROFILE_FILE",
     "content_changed",
     "read_published_document",
     "stamp_date_modified",
@@ -49,9 +49,6 @@ __all__ = [
 #: The published key. The pydantic field is ``date_modified``; everything on
 #: disk and on the wire uses the schema.org alias.
 DATE_MODIFIED_KEY = "dateModified"
-
-#: The profile document's filename, relative to a profile directory.
-PROFILE_FILE = "profile.jsonld"
 
 
 def _published_content(doc: Any) -> dict[str, Any]:
@@ -127,9 +124,10 @@ def read_published_document(profile_dir: str | Path) -> dict[str, Any]:
     document we cannot compare against is a document we cannot claim is
     unchanged.
     """
-    path = Path(profile_dir) / PROFILE_FILE
+    from ..profile.folder import ProfileFolder
+
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(ProfileFolder(profile_dir).read(PROFILE_DOCUMENT) or b"null")
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}

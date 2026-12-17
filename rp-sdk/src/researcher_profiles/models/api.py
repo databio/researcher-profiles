@@ -454,12 +454,15 @@ class PushResponse(_APIModel):
     rid: Optional[str] = None
     name: str
     level: str = "full"
-    # True when the pushed profile carries a built embedding index
-    # (.cache/embeddings.sqlite), i.e. it is immediately matchable.
+    # True when the store holds search vectors for the profile now, i.e. it is
+    # immediately matchable.
     indexed: bool = False
     # Server-side files kept rather than deleted, by class name
-    # ({"fulltext": 53, "index": 1}).
+    # ({"fulltext": 53, "index": 3}).
     kept: dict[str, int] = {}
+    # Files the archive carried that this server does not store, by reason
+    # ({"fulltext": 53, "local_cache": 1}).
+    dropped: dict[str, int] = {}
     # Manifest entries the server added back because the incoming manifest
     # dropped a file the server kept. A nonzero count means the pushed
     # profile.jsonld was not the whole index.
@@ -662,6 +665,40 @@ class SeedAddResult(_APIModel):
     already_authored: list[str] = []
     #: How many were refused because the list is full (``SEED_PAPERS_MAX``).
     over_cap: int = 0
+    #: ``entry_id`` of every not-interested paper removed, because the same
+    #: work is now a seed.
+    was_not_interested: list[str] = []
+    #: The ``content_hash`` after this write.
+    content_hash: Optional[str] = None
+
+
+class PrivateDocAddResult(_APIModel):
+    """Result of adding one private document. Never carries its title or summary."""
+
+    slug: str
+    rid: Optional[str] = None
+    #: The id the server gave the document.
+    doc_id: str
+    #: The ``content_hash`` after this write.
+    content_hash: Optional[str] = None
+
+
+class NotInterestedAddResult(_APIModel):
+    """Result of adding not-interested papers: what changed and why the rest did not."""
+
+    slug: str
+    rid: Optional[str] = None
+    #: ``entry_id`` of every paper added, in request order.
+    added: list[str] = []
+    #: Already on the list (same OpenAlex id or DOI).
+    already_listed: list[str] = []
+    #: One of the person's authored works: never listed.
+    already_authored: list[str] = []
+    #: ``seed_id`` of every seed removed, because the same work is now here.
+    was_seed: list[str] = []
+    #: ``entry_id`` of the oldest entries dropped to stay within
+    #: ``NOT_INTERESTED_PAPERS_MAX``.
+    evicted: list[str] = []
     #: The ``content_hash`` after this write.
     content_hash: Optional[str] = None
 
@@ -1102,6 +1139,8 @@ __all__ = [
     "CitationRefPayload",
     "EditResult",
     "SeedAddResult",
+    "NotInterestedAddResult",
+    "PrivateDocAddResult",
     "HealthResponse",
     "IdeaList",
     "IdeaPayload",

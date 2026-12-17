@@ -12,6 +12,7 @@ Design rules:
 
 import hashlib
 import json
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -20,15 +21,27 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError as PydanticValidationError
 
+from .profile.folder import ProfileFolder
 from .schema import (
+    GRANTS_URL,
+    NOT_INTERESTED_PAPERS_URL,
+    PAPERS_URL,
+    PRIVATE_DOCUMENTS_URL,
+    PROFILE_DOCUMENT,
+    SEED_PAPERS_URL,
+    SQLITE_INDEX_URL,
+    TRIALS_URL,
     GrantsDocument,
+    NotInterestedPapersDocument,
     PapersDocument,
+    PrivateDocumentsDocument,
     ProfileDocument,
+    ProfilePath,
     SeedPapersDocument,
     SummaryFile,
     TrialsDocument,
 )
-from .schema.jsonld import CONTEXT_URL, read_jsonld
+from .schema.jsonld import CONTEXT_URL
 from .schema_export import build_schemas
 from .utils.paths import CACHE_DIRNAME, LEGACY_CACHE_DIRNAME
 
@@ -44,6 +57,8 @@ _SCHEMA_MODELS: dict[str, type] = {
     "grants_jsonld": GrantsDocument,
     "trials_jsonld": TrialsDocument,
     "seed_papers_jsonld": SeedPapersDocument,
+    "not_interested_papers_jsonld": NotInterestedPapersDocument,
+    "private_documents_jsonld": PrivateDocumentsDocument,
     "summary_file": SummaryFile,
 }
 
@@ -193,23 +208,28 @@ def validate_artifact(
     Returns an :class:`ArtifactResult` whether or not the file passes.
     """
     p = Path(path)
+    return _validate_bytes(p.read_bytes() if p.is_file() else None, schema_name, str(p))
+
+
+def _validate_bytes(raw: bytes | None, schema_name: str, label: str) -> ArtifactResult:
+    """:func:`validate_artifact` on a file's bytes; ``None`` is a missing file."""
     result = ArtifactResult(
-        path=str(p),
+        path=label,
         schema_name=schema_name,
         exists=False,
         parsed=False,
         ok=False,
     )
 
-    if not p.is_file():
+    if raw is None:
         result.violations = [
             Violation(
                 json_pointer="/",
                 keyword="file",
-                message=f"file not found: {p}",
+                message=f"file not found: {label}",
                 found="<missing>",
                 expected="file exists",
-                fix=f"create {p.name}",
+                fix=f"create {label.rsplit('/', 1)[-1]}",
             )
         ]
         return result
@@ -218,11 +238,8 @@ def validate_artifact(
 
     # Parse
     try:
-        if p.suffix == ".json":
-            doc = json.loads(p.read_text(encoding="utf-8"))
-        else:
-            doc = read_jsonld(p)
-    except (json.JSONDecodeError, OSError) as exc:
+        doc = json.loads(raw.decode("utf-8"))
+    except ValueError as exc:
         result.violations = [
             Violation(
                 json_pointer="/",
@@ -246,7 +263,8 @@ def validate_artifact(
         model_cls.model_validate(doc)
     except (PydanticValidationError, ValueError) as exc:
         if isinstance(exc, PydanticValidationError):
-            raw_errors = exc.errors()
+            # A report may end up in a log, so it never quotes a private document.
+            raw_errors = exc.errors(include_input=schema_name != "private_documents_jsonld")
         else:
             raw_errors = [{"loc": (), "type": "value_error", "msg": str(exc)}]
 
@@ -268,6 +286,8 @@ def validate_artifact(
         "grants_jsonld",
         "trials_jsonld",
         "seed_papers_jsonld",
+        "not_interested_papers_jsonld",
+        "private_documents_jsonld",
     ):
         result.undeclared = undeclared_terms(doc, schema_name)
         result.violations = [_retired_term_violation(t) for t in retired_terms(doc)]
@@ -429,43 +449,49 @@ def validate_profile_dir(profile_dir: str | Path) -> ProfileValidationReport:
         package_version=_package_version(),
     )
 
-    # Per-artifact validation
-    artifact_map = [
-        (root / "profile.jsonld", "profile_jsonld"),
-        (root / "sources" / "papers.jsonld", "papers_jsonld"),
-        (root / "sources" / "grants.jsonld", "grants_jsonld"),
-        (root / "sources" / "trials.jsonld", "trials_jsonld"),
-        (root / "sources" / "seed_papers.jsonld", "seed_papers_jsonld"),
-    ]
-    for path, schema_name in artifact_map:
-        # grants, trials and seed_papers are presence-conditional
-        if (
-            schema_name in ("grants_jsonld", "trials_jsonld", "seed_papers_jsonld")
-            and not path.is_file()
-        ):
-            continue
-        art_result = validate_artifact(path, schema_name)
-        report.artifacts.append(art_result)
+    folder = ProfileFolder(root)
+    files = folder.files()
+
+    # Per-artifact validation. Grants, trials and seed papers are optional.
+    for path, schema_name in _DOCUMENTS:
+        if path in files or path in (PROFILE_DOCUMENT, PAPERS_URL):
+            report.artifacts.append(
+                _validate_bytes(folder.read(path), schema_name, f"{root}/{path}")
+            )
 
     # Per-file validation for summaries
-    summaries_dir = root / "sources" / "summaries"
-    if summaries_dir.is_dir():
-        for f in sorted(summaries_dir.iterdir()):
-            if f.is_file() and f.name.endswith(".summary.md"):
-                text = f.read_bytes().decode("utf-8", errors="replace")
-                fm = _extract_frontmatter(text)
-                if fm is not None:
-                    art_result = _validate_data(fm, "summary_file", str(f))
-                    report.artifacts.append(art_result)
+    for path in _files_in(files, "sources/summaries", ".summary.md"):
+        fm = _extract_frontmatter((folder.read(path) or b"").decode("utf-8", errors="replace"))
+        if fm is not None:
+            report.artifacts.append(_validate_data(fm, "summary_file", f"{root}/{path}"))
 
     # Character rule for paper text (full text and summaries)
-    for art_result in _check_text_artifacts(root):
-        report.artifacts.append(art_result)
+    report.artifacts.extend(_check_text_artifacts(folder, files))
 
     # Cross-artifact invariants
-    _check_cross_artifact(root, report)
+    _check_cross_artifact(folder, files, report)
 
     return report
+
+
+#: The documents a profile holds at a fixed path, and the schema of each.
+_DOCUMENTS: tuple[tuple[ProfilePath, str], ...] = (
+    (PROFILE_DOCUMENT, "profile_jsonld"),
+    (PAPERS_URL, "papers_jsonld"),
+    (GRANTS_URL, "grants_jsonld"),
+    (TRIALS_URL, "trials_jsonld"),
+    (SEED_PAPERS_URL, "seed_papers_jsonld"),
+    (NOT_INTERESTED_PAPERS_URL, "not_interested_papers_jsonld"),
+    (PRIVATE_DOCUMENTS_URL, "private_documents_jsonld"),
+)
+
+
+def _files_in(files: Collection[ProfilePath], directory: str, suffix: str) -> Iterator[ProfilePath]:
+    """The files directly in ``directory`` whose name ends in ``suffix``."""
+    for path in files:
+        if path.startswith(f"{directory}/") and path.endswith(suffix):
+            if path.count("/") == directory.count("/") + 1:
+                yield path
 
 
 #: The text artifacts the character rule covers: (directory, filename suffix,
@@ -476,7 +502,9 @@ _TEXT_ARTIFACT_DIRS: tuple[tuple[str, str, str], ...] = (
 )
 
 
-def _check_text_artifacts(root: Path) -> list[ArtifactResult]:
+def _check_text_artifacts(
+    folder: ProfileFolder, files: Collection[ProfilePath]
+) -> list[ArtifactResult]:
     """Fail every paper full text or summary that is not clean text.
 
     Only failing files get a result. The rule lives in
@@ -486,18 +514,13 @@ def _check_text_artifacts(root: Path) -> list[ArtifactResult]:
 
     results: list[ArtifactResult] = []
     for rel_dir, suffix, role in _TEXT_ARTIFACT_DIRS:
-        directory = root / rel_dir
-        if not directory.is_dir():
-            continue
-        for f in sorted(directory.iterdir()):
-            if not (f.is_file() and f.name.endswith(suffix)):
-                continue
-            problems = text_artifact_problems(f.read_bytes())
+        for path in _files_in(files, rel_dir, suffix):
+            problems = text_artifact_problems(folder.read(path) or b"")
             if not problems:
                 continue
             results.append(
                 ArtifactResult(
-                    path=str(f),
+                    path=f"{folder.root}/{path}",
                     schema_name=role,
                     exists=True,
                     parsed=True,
@@ -507,7 +530,7 @@ def _check_text_artifacts(root: Path) -> list[ArtifactResult]:
                             json_pointer="/",
                             keyword="text_content",
                             message=_cap(problem, 300),
-                            found=f"{rel_dir}/{f.name}",
+                            found=path,
                             expected="clean UTF-8 text",
                             fix=(
                                 "delete the file and re-download the paper"
@@ -572,7 +595,7 @@ def _validate_data(data: dict, schema_name: str, label: str) -> ArtifactResult:
     return result
 
 
-def _load_json_doc(path: Path) -> dict | None:
+def _load_json_doc(folder: ProfileFolder, path: ProfilePath) -> dict | None:
     """Read a JSON-LD document, or ``None`` when it is absent or unreadable.
 
     A document that is valid JSON but not an object is ``None`` here too: the
@@ -580,8 +603,8 @@ def _load_json_doc(path: Path) -> dict | None:
     have nothing to read from it.
     """
     try:
-        doc = read_jsonld(path)
-    except (json.JSONDecodeError, OSError):
+        doc = json.loads(folder.read(path) or b"null")
+    except (ValueError, OSError):
         return None
     return doc if isinstance(doc, dict) else None
 
@@ -625,7 +648,7 @@ def _manifest_refs(profile_doc: dict, report: ProfileValidationReport) -> "list[
 
 
 def _split_legacy_cache_stale(
-    root: Path, stale: list[str], report: ProfileValidationReport
+    files: Collection[str], stale: list[str], report: ProfileValidationReport
 ) -> list[str]:
     """Pull pre-rename-cache-dir entries out of ``stale``, reporting them.
 
@@ -636,9 +659,7 @@ def _split_legacy_cache_stale(
     ordinary drift.
     """
     legacy_prefix = f"{LEGACY_CACHE_DIRNAME}/"
-    legacy = [
-        entry for entry in stale if entry.startswith(legacy_prefix) and (root / entry).is_file()
-    ]
+    legacy = [entry for entry in stale if entry.startswith(legacy_prefix) and entry in files]
     if legacy:
         report.cross_artifact.append(
             Violation(
@@ -662,9 +683,7 @@ def _split_legacy_cache_stale(
 
 def is_derived_cache(entry: str) -> bool:
     """A manifest path for a rebuildable index under ``.cache/`` (``rp index``)."""
-    from .schema.manifest import PUBLISHED_CACHE
-
-    return entry in {f"{CACHE_DIRNAME}/{name}" for name in PUBLISHED_CACHE}
+    return entry == SQLITE_INDEX_URL
 
 
 def _split_unbuilt_cache(stale: list[str], report: ProfileValidationReport) -> list[str]:
@@ -687,11 +706,16 @@ def _split_unbuilt_cache(stale: list[str], report: ProfileValidationReport) -> l
     return [entry for entry in stale if entry not in unbuilt]
 
 
-def _check_manifest_drift(root: Path, profile_doc: dict, report: ProfileValidationReport) -> None:
+def _check_manifest_drift(
+    folder: ProfileFolder,
+    files: Collection[str],
+    profile_doc: dict,
+    report: ProfileValidationReport,
+) -> None:
     """Manifest entries match what is on disk."""
     from .schema.manifest import manifest_drift
 
-    drift = manifest_drift(root, _manifest_refs(profile_doc, report))
+    drift = manifest_drift(folder.root, _manifest_refs(profile_doc, report))
     if drift["missing"]:
         report.cross_artifact.append(
             Violation(
@@ -706,7 +730,7 @@ def _check_manifest_drift(root: Path, profile_doc: dict, report: ProfileValidati
                 fix="run `rp manifest --write` to regenerate",
             )
         )
-    stale = _split_unbuilt_cache(_split_legacy_cache_stale(root, drift["stale"], report), report)
+    stale = _split_unbuilt_cache(_split_legacy_cache_stale(files, drift["stale"], report), report)
     if stale:
         # Distinct from ``manifest_unlisted`` because the fix is opposite: in a
         # partial copy, regenerating the manifest deletes these entries for good.
@@ -727,16 +751,12 @@ def _check_manifest_drift(root: Path, profile_doc: dict, report: ProfileValidati
 
 
 def _check_orphan_summaries(
-    root: Path, paper_ids: set[str], report: ProfileValidationReport
+    files: Collection[ProfilePath], paper_ids: set[str], report: ProfileValidationReport
 ) -> None:
     """Summary files match real papers."""
-    summaries_dir = root / "sources" / "summaries"
-    if not summaries_dir.is_dir():
-        return
     summary_stems = {
-        f.name[: -len(".summary.md")]
-        for f in summaries_dir.iterdir()
-        if f.is_file() and f.name.endswith(".summary.md")
+        f.segments[-1][: -len(".summary.md")]
+        for f in _files_in(files, "sources/summaries", ".summary.md")
     }
     orphan_summaries = sorted(summary_stems - paper_ids)
     if orphan_summaries:
@@ -755,39 +775,32 @@ def _check_orphan_summaries(
         )
 
 
-def _check_content_urls(root: Path, profile_doc: dict, report: ProfileValidationReport) -> None:
-    """Every manifest contentUrl is relative and resolves on disk."""
+def _check_content_urls(
+    files: Collection[str], profile_doc: dict, report: ProfileValidationReport
+) -> None:
+    """Every manifest contentUrl names a file the profile holds.
+
+    One that is not a path inside the profile is a schema violation already.
+    """
     for section_name in ("hasPart", "subjectOf"):
         for entry in profile_doc.get(section_name, []):
             if not isinstance(entry, dict):
                 continue
-            url = entry.get("contentUrl", "")
-            if not url:
+            url = ProfilePath.parse(entry.get("contentUrl"))
+            # A missing derived index is reported once, as a warning, by the
+            # drift check.
+            if url is None or url in files or is_derived_cache(url):
                 continue
-            if url.startswith(("http://", "https://", "/")):
-                report.cross_artifact.append(
-                    Violation(
-                        json_pointer=f"/{section_name}/contentUrl",
-                        keyword="relative_url",
-                        message=f"contentUrl is absolute: {url!r}",
-                        found=url,
-                        expected="relative path",
-                        fix="change to a relative path within the profile directory",
-                    )
+            report.cross_artifact.append(
+                Violation(
+                    json_pointer=f"/{section_name}/contentUrl",
+                    keyword="content_url_missing",
+                    message=f"contentUrl resolves to a missing file: {url}",
+                    found=url,
+                    expected="file exists on disk",
+                    fix=f"create {url} or remove the manifest entry",
                 )
-            elif not (root / url).exists() and not is_derived_cache(url):
-                # A missing derived index is reported once, as a warning, by
-                # the drift check.
-                report.cross_artifact.append(
-                    Violation(
-                        json_pointer=f"/{section_name}/contentUrl",
-                        keyword="content_url_missing",
-                        message=f"contentUrl resolves to a missing file: {url}",
-                        found=url,
-                        expected="file exists on disk",
-                        fix=f"create {url} or remove the manifest entry",
-                    )
-                )
+            )
 
 
 def _check_derivation(profile_doc: dict, report: ProfileValidationReport) -> None:
@@ -817,21 +830,23 @@ def _check_derivation(profile_doc: dict, report: ProfileValidationReport) -> Non
         )
 
 
-def _check_cross_artifact(root: Path, report: ProfileValidationReport) -> None:
+def _check_cross_artifact(
+    folder: ProfileFolder, files: Collection[ProfilePath], report: ProfileValidationReport
+) -> None:
     """Check cross-artifact invariants and append violations to the report.
 
     An unreadable artifact skips only its own checks, so one bad file never
     makes a corrupt profile read as clean.
     """
-    profile_doc = _load_json_doc(root / "profile.jsonld")
-    papers_doc = _load_json_doc(root / "sources" / "papers.jsonld")
+    profile_doc = _load_json_doc(folder, PROFILE_DOCUMENT)
+    papers_doc = _load_json_doc(folder, PAPERS_URL)
 
     if profile_doc is not None:
-        _check_manifest_drift(root, profile_doc, report)
-        _check_content_urls(root, profile_doc, report)
+        _check_manifest_drift(folder, files, profile_doc, report)
+        _check_content_urls(files, profile_doc, report)
         _check_derivation(profile_doc, report)
     if papers_doc is not None:
-        _check_orphan_summaries(root, _paper_ids(papers_doc), report)
+        _check_orphan_summaries(files, _paper_ids(papers_doc), report)
 
 
 # ---------------------------------------------------------------------------

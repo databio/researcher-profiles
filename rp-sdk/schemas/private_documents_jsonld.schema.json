@@ -1,0 +1,181 @@
+{
+  "$defs": {
+    "PrivateDocumentRecord": {
+      "additionalProperties": true,
+      "description": "One document the person supplied that nobody else may see, held as a summary.\n\nLives in ``sources/private_documents.jsonld``. A draft manuscript, a grant\napplication, an aims page: it describes their work but is not published, so\nit asserts neither authorship nor publication. It shapes the profile vector\nonly: it is never a work, a passage, a search hit or match evidence.\n\nText out of bounds is refused, not cut as a seed's abstract is, so nobody\nloses text without being told.",
+      "properties": {
+        "@context": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "@Context"
+        },
+        "@id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "@Id"
+        },
+        "@type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "DigitalDocument",
+          "title": "@Type"
+        },
+        "abstract": {
+          "maxLength": 6000,
+          "minLength": 200,
+          "title": "Abstract",
+          "type": "string"
+        },
+        "added_via": {
+          "default": "owner",
+          "enum": [
+            "owner",
+            "interview"
+          ],
+          "title": "Added Via",
+          "type": "string"
+        },
+        "dateCreated": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Datecreated"
+        },
+        "doc_id": {
+          "pattern": "^[a-z0-9][a-z0-9_-]{2,63}$",
+          "title": "Doc Id",
+          "type": "string"
+        },
+        "kind": {
+          "default": "other",
+          "enum": [
+            "manuscript",
+            "grant_application",
+            "specific_aims",
+            "thesis",
+            "other"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 300,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "doc_id",
+        "name",
+        "abstract"
+      ],
+      "title": "PrivateDocumentRecord",
+      "type": "object"
+    }
+  },
+  "additionalProperties": true,
+  "description": "Top-level model for ``sources/private_documents.jsonld`` (a ``Collection``).\n\nOptional, ``private`` by role default. Consumers must never list its\nentries as the person's works, nor show one to a reader below its tier.",
+  "properties": {
+    "@context": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": "https://profiles.databio.org/context/v1.jsonld",
+      "title": "@Context"
+    },
+    "@id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "@Id"
+    },
+    "@type": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": "Collection",
+      "title": "@Type"
+    },
+    "about": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "properties": {
+            "@id": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "About"
+    },
+    "conformsTo": {
+      "default": "https://profiles.databio.org/context/v1.jsonld",
+      "title": "Conformsto",
+      "type": "string"
+    },
+    "hasPart": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/PrivateDocumentRecord"
+      },
+      "maxItems": 50,
+      "title": "Haspart",
+      "type": "array"
+    }
+  },
+  "title": "PrivateDocumentsDocument",
+  "type": "object"
+}

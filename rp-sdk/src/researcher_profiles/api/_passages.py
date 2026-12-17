@@ -22,7 +22,7 @@ from typing import Optional
 
 from ..models.api import Passage, PassageList
 from ..privacy import ViewerTier, chunk_source_tiers, explain_tiers, tier_allows
-from ..schema.manifest import _SUMMARY_SUFFIX
+from ..schema import SUMMARY_SUFFIX, fulltext_path
 from . import _semantic as sem
 from ._limits import PASSAGES_K, SNIPPET_CHARS, clamp, truncate_words
 from ._projection import artifact_visible
@@ -167,7 +167,7 @@ def _rank(store, prof, viewer, query: str, cands: list[_Candidate], *, types, so
 def _summary_text(prof, viewer, explain, paper_id: str, record) -> tuple[Optional[str], bool]:
     """``(summary text, embedded)``: the summary artifact when readable, else the record's."""
     summaries = prof.summaries
-    url = f"sources/summaries/{paper_id}{_SUMMARY_SUFFIX}"
+    url = f"sources/summaries/{paper_id}{SUMMARY_SUFFIX}"
     if paper_id in summaries and artifact_visible(
         explain, prof.metadata, url, "paper_summary", viewer
     ):
@@ -189,9 +189,9 @@ def paper_passages(
     searched: list[str] = []
     notes: list[Optional[str]] = []
 
-    fulltext_url = f"sources/papers/{pid}.md"
+    fulltext_url = fulltext_path(pid)
     full = None
-    if artifact_visible(explain, md, fulltext_url, "paper_fulltext", viewer):
+    if fulltext_url and artifact_visible(explain, md, fulltext_url, "paper_fulltext", viewer):
         try:
             full = prof.storage.artifact_text(fulltext_url)
         except Exception:  # noqa: BLE001 - an unreadable body is an absent one

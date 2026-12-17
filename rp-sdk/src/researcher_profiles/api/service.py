@@ -30,8 +30,10 @@ from ..models.api import (
     ArtifactTier,
     EditResult,
     FileList,
+    NotInterestedAddResult,
     Pagination,
     PaperPage,
+    PrivateDocAddResult,
     ProfileSummary,
     SectionTierReport,
     SeedAddResult,
@@ -50,7 +52,29 @@ from ..privacy import (
     tier_allows,
 )
 from ..profile.edit import EditError, WorkNotFoundError, paper_version
-from ..schema import PaperRecord, SeedPaperRecord, most_restrictive
+from ..schema import (
+    EXPERTISE_URL,
+    NOT_INTERESTED_PAPERS_URL,
+    PAPERS_URL,
+    PRIVATE_DOCUMENT_TEXT_MAX,
+    PRIVATE_DOCUMENT_TEXT_MIN,
+    PRIVATE_DOCUMENT_TITLE_MAX,
+    PRIVATE_DOCUMENTS_MAX,
+    PRIVATE_DOCUMENTS_URL,
+    PROFILE_DOCUMENT,
+    SEED_PAPERS_URL,
+    SOUL_URL,
+    NotInterestedPaperRecord,
+    PaperRecord,
+    PrivateDocumentAddedVia,
+    PrivateDocumentKind,
+    PrivateDocumentRecord,
+    ProfilePath,
+    SeedPaperRecord,
+    fulltext_path,
+    most_restrictive,
+    new_private_doc_id,
+)
 from ..store import ListRow, ProfileNotFoundError, ProfileStore
 from ..utils.paths import STORE_CACHE_DIRNAME
 from ._limits import BATCH_IDS_CAP, PAPERS_LIMIT, clamp
@@ -67,7 +91,7 @@ from ._projection import (
     withheld,
 )
 from ._records import paper_record_view, paper_row, profile_record, summary_text
-from ._sizes import EXPERTISE_URL, PAPERS_URL, SOUL_URL, SizeIndex, summary_url, text_url
+from ._sizes import SizeIndex
 from ._text import page_text, sections_of
 from .caller import Caller
 from .deps import TierFloor
@@ -384,7 +408,7 @@ def _find_paper(prof, paper_id: str, ref: str) -> PaperRecord:
     raise NotFound(f"paper {paper_id!r} not found in profile {ref!r}")
 
 
-def _text_of(store: ProfileStore, ref: str, content_url: str) -> str:
+def _text_of(store: ProfileStore, ref: str, content_url: ProfilePath) -> str:
     """One artifact's stored text; a ``NotFound`` that says so when its body was never pushed."""
     try:
         return store.artifact_bytes(ref, content_url).decode("utf-8", errors="replace")
@@ -645,12 +669,12 @@ def get_summaries(service: Service, caller: Caller, ref: str, ids: str) -> Summa
     store, prof, viewer = service.read(caller, ref)
     wanted = split_ids(ids)
     taken, rest = wanted[:BATCH_IDS_CAP], wanted[BATCH_IDS_CAP:]
-    sizes = SizeIndex(prof, viewer, store, prof.slug)
+    sizes = SizeIndex(prof, viewer)
     summaries = prof.summaries
     out: dict[str, str] = {}
     unavailable: dict[str, str] = {}
     for pid in taken:
-        size = sizes.of(summary_url(pid))
+        size = sizes.summary(pid)
         if size.available and pid in summaries:
             out[pid] = summaries[pid]
         else:
@@ -683,7 +707,7 @@ def get_artifact(
     """
     store, prof, viewer = service.read(caller, ref)
     resolved = prof.slug
-    if artifact == "profile.jsonld":
+    if artifact == PROFILE_DOCUMENT:
         return _document(service, store, prof, viewer, resolved), None, prof, viewer, None
     effective = effective_tiers(prof.metadata)
     unknown = NotFound(f"artifact {artifact!r} is not a manifest artifact of {resolved!r}")
@@ -695,7 +719,7 @@ def get_artifact(
     if not tier_allows(viewer, effective[artifact]):
         raise unknown
     try:
-        data = store.artifact_bytes(resolved, artifact)
+        data = store.artifact_bytes(resolved, part.content_url)
     except (ProfileNotFoundError, KeyError) as e:
         raise NotFound(
             f"artifact {artifact!r} is listed in the manifest of {resolved!r} "
@@ -729,7 +753,7 @@ def list_papers(
     store, prof, viewer = service.read(caller, ref)
     if not _works_visible(prof, viewer):
         raise profile_missing(ref)
-    sizes = SizeIndex(prof, viewer, store, prof.slug)
+    sizes = SizeIndex(prof, viewer)
     papers = [p for p in prof.papers if p.paper_id]
     default, cap = PAPERS_LIMIT
     size = clamp(page_size, default, cap)
@@ -836,11 +860,11 @@ def get_paper(service: Service, caller: Caller, ref: str, paper_id: str, *, view
     if not _works_visible(prof, viewer):
         raise profile_missing(ref)
     record = _find_paper(prof, paper_id, ref)
-    sizes = SizeIndex(prof, viewer, store, prof.slug)
+    sizes = SizeIndex(prof, viewer)
     sections = None
     if sizes.text(paper_id).available:
         try:
-            body = _text_of(store, prof.slug, text_url(paper_id))
+            body = _text_of(store, prof.slug, fulltext_path(paper_id))
         except NotFound:
             body = None
         if body is not None:
@@ -864,9 +888,9 @@ def read_paper_text(
     ``Invalid(code="unknown_section")`` with the valid names.
     """
     store, prof, viewer = service.read(caller, ref)
-    url = text_url(paper_id)
+    url = fulltext_path(paper_id)
     effective = effective_tiers(prof.metadata)
-    if url not in effective or not tier_allows(viewer, effective[url]):
+    if url is None or url not in effective or not tier_allows(viewer, effective[url]):
         raise NotFound(f"no full text {paper_id!r} for profile {ref!r}")
     body = _text_of(store, prof.slug, url)
     try:
@@ -1242,31 +1266,64 @@ def remove_work(
 
 
 # ---------------------------------------------------------------------------
-# Interest seed papers
+# Interest seed papers and not-interested papers
 #
-# Papers that define a person's interests, never works they wrote. Their own
-# part (``seed_papers``), ``private`` by role default.
+# Papers that define a person's interests, and papers they marked off-topic:
+# never works they wrote. Each list is its own part (``seed_papers``,
+# ``not_interested_papers``), ``private`` by role default. A work is on at most
+# one of them, so an add to either can take an entry off the other.
 # ---------------------------------------------------------------------------
 
 #: Where the seed list lives, and the manifest role whose tier governs it.
-SEED_PAPERS_URL = "sources/seed_papers.jsonld"
 SEED_PAPERS_ROLE = "seed_papers"
+
+#: The same for the not-interested list.
+NOT_INTERESTED_PAPERS_ROLE = "not_interested_papers"
+
+
+def _listed_paper_fields(rec: SeedPaperRecord | NotInterestedPaperRecord) -> dict:
+    return {
+        "title": rec.name,
+        "year": rec.year,
+        "journal": rec.journal,
+        "doi": rec.doi,
+        "openalex_id": rec.openalex_id,
+        "abstract": rec.abstract,
+        "topics": list(rec.topics),
+        "added_via": rec.added_via,
+        "added_at": rec.added_at.isoformat() if rec.added_at else None,
+    }
 
 
 def seed_paper_row(seed: SeedPaperRecord) -> dict:
     """One seed as a flat JSON dict, ``seed_id`` included."""
-    return {
-        "seed_id": seed.seed_id,
-        "title": seed.name,
-        "year": seed.year,
-        "journal": seed.journal,
-        "doi": seed.doi,
-        "openalex_id": seed.openalex_id,
-        "abstract": seed.abstract,
-        "topics": list(seed.topics),
-        "added_via": seed.added_via,
-        "added_at": seed.added_at.isoformat() if seed.added_at else None,
-    }
+    return {"seed_id": seed.seed_id, **_listed_paper_fields(seed)}
+
+
+def not_interested_paper_row(entry: NotInterestedPaperRecord) -> dict:
+    """One not-interested paper as a flat JSON dict, ``entry_id`` included."""
+    return {"entry_id": entry.entry_id, **_listed_paper_fields(entry)}
+
+
+def _listed_records(
+    model: type[SeedPaperRecord] | type[NotInterestedPaperRecord],
+    records: list[dict],
+    *,
+    added_via: str,
+    what: str,
+) -> list:
+    """Request records as ``model`` instances, stamped ``added_via``; ``Invalid`` names a bad one."""
+    from pydantic import ValidationError
+
+    parsed = []
+    for i, raw in enumerate(records or []):
+        if not isinstance(raw, dict):
+            raise Invalid(f"{what} record {i} is not an object")
+        try:
+            parsed.append(model.model_validate({**raw, "added_via": added_via}))
+        except (ValidationError, ValueError) as e:
+            raise Invalid(f"{what} record {i} is invalid: {e}") from e
+    return parsed
 
 
 def list_seed_papers(service: Service, caller: Caller, ref: str) -> list[dict]:
@@ -1296,35 +1353,29 @@ def add_seed_papers(
 
     Each record needs a title and an OpenAlex id or DOI. A work that is
     already a seed, or already one of the person's authored works, is skipped
-    and reported; adds past ``SEED_PAPERS_MAX`` are refused and counted.
+    and reported; adds past ``SEED_PAPERS_MAX`` are refused and counted. A work
+    on the not-interested list leaves it (``was_not_interested``).
     Gated like every edit, with the ``seed_papers`` write scope.
     """
-    from pydantic import ValidationError
-
     store = service.store
     prof = _load_for_edit(service, caller, ref)
-    parsed: list[SeedPaperRecord] = []
-    for i, raw in enumerate(records or []):
-        if not isinstance(raw, dict):
-            raise Invalid(f"seed record {i} is not an object")
-        try:
-            parsed.append(SeedPaperRecord.model_validate({**raw, "added_via": added_via}))
-        except (ValidationError, ValueError) as e:
-            raise Invalid(f"seed record {i} is invalid: {e}") from e
+    parsed = _listed_records(SeedPaperRecord, records, added_via=added_via, what="seed")
     _write_scope(service, caller, prof, SEED_PAPERS_ROLE, {"count": len(parsed)})
-    added, skipped = prof.add_seed_papers(parsed)
+    changes = prof.add_seed_papers(parsed)
+    added = [s.seed_id for s in changes.added]
     resolved = prof.slug
     new_hash = _content_hash(store, resolved)
     if added:
-        _record(service, caller, prof, SEED_PAPERS_ROLE, [s.seed_id for s in added], new_hash)
+        _record(service, caller, prof, SEED_PAPERS_ROLE, added, new_hash)
         service.invalidate(resolved)
     return SeedAddResult(
         slug=resolved,
         rid=getattr(prof, "rid", None),
-        added=[s.seed_id for s in added],
-        already_seed=[s.seed_id for s, why in skipped if why == "already_seed"],
-        already_authored=[s.seed_id for s, why in skipped if why == "already_authored"],
-        over_cap=sum(1 for _s, why in skipped if why == "over_cap"),
+        added=added,
+        already_seed=[s.seed_id for s, why in changes.skipped if why == "already_seed"],
+        already_authored=[s.seed_id for s, why in changes.skipped if why == "already_authored"],
+        over_cap=sum(1 for _s, why in changes.skipped if why == "over_cap"),
+        was_not_interested=changes.moved,
         content_hash=new_hash,
     )
 
@@ -1345,6 +1396,217 @@ def remove_seed_paper(service: Service, caller: Caller, ref: str, seed_id: str) 
         slug=resolved,
         rid=getattr(prof, "rid", None),
         updated=[seed_id],
+        content_hash=new_hash,
+    )
+
+
+def list_not_interested_papers(service: Service, caller: Caller, ref: str) -> list[dict]:
+    """The papers this person marked off-topic, for a caller who may read that part.
+
+    Gated exactly like :func:`list_seed_papers`, on the effective tier of
+    ``sources/not_interested_papers.jsonld``.
+    """
+    prof, viewer = service.load_visible(caller, ref)
+    explain = explain_tiers(prof.metadata)
+    if not artifact_visible(
+        explain, prof.metadata, NOT_INTERESTED_PAPERS_URL, NOT_INTERESTED_PAPERS_ROLE, viewer
+    ):
+        raise profile_missing(ref)
+    return [not_interested_paper_row(e) for e in prof.not_interested_papers]
+
+
+def add_not_interested_papers(
+    service: Service,
+    caller: Caller,
+    ref: str,
+    records: list[dict],
+    *,
+    added_via: str,
+) -> NotInterestedAddResult:
+    """Add already-resolved not-interested records (no network calls here).
+
+    Each record needs a title and an OpenAlex id or DOI. A work already on the
+    list, or already one of the person's authored works, is skipped and
+    reported. A work on the seed list leaves it (``was_seed``). The list never
+    refuses: past ``NOT_INTERESTED_PAPERS_MAX`` its oldest entries go
+    (``evicted``). Gated like every edit, with the ``not_interested_papers``
+    write scope.
+    """
+    store = service.store
+    prof = _load_for_edit(service, caller, ref)
+    parsed = _listed_records(
+        NotInterestedPaperRecord, records, added_via=added_via, what="not-interested"
+    )
+    _write_scope(service, caller, prof, NOT_INTERESTED_PAPERS_ROLE, {"count": len(parsed)})
+    changes = prof.add_not_interested_papers(parsed)
+    added = [e.entry_id for e in changes.added]
+    resolved = prof.slug
+    new_hash = _content_hash(store, resolved)
+    if added or changes.moved or changes.evicted:
+        _record(service, caller, prof, NOT_INTERESTED_PAPERS_ROLE, added, new_hash)
+        service.invalidate(resolved)
+    return NotInterestedAddResult(
+        slug=resolved,
+        rid=getattr(prof, "rid", None),
+        added=added,
+        already_listed=[e.entry_id for e, why in changes.skipped if why == "already_listed"],
+        already_authored=[e.entry_id for e, why in changes.skipped if why == "already_authored"],
+        was_seed=changes.moved,
+        evicted=changes.evicted,
+        content_hash=new_hash,
+    )
+
+
+def remove_not_interested_paper(
+    service: Service, caller: Caller, ref: str, entry_id: str
+) -> EditResult:
+    """Remove one not-interested paper by ``entry_id``. ``NotFound`` when it is not listed."""
+    store = service.store
+    prof = _load_for_edit(service, caller, ref)
+    if not any(e.entry_id == entry_id for e in prof.not_interested_papers):
+        raise NotFound(f"no not-interested paper {entry_id!r} in this profile")
+    _write_scope(service, caller, prof, NOT_INTERESTED_PAPERS_ROLE, {"entry_id": entry_id})
+    prof.remove_not_interested_paper(entry_id)
+    resolved = prof.slug
+    new_hash = _content_hash(store, resolved)
+    _record(service, caller, prof, NOT_INTERESTED_PAPERS_ROLE, [entry_id], new_hash)
+    service.invalidate(resolved)
+    return EditResult(
+        slug=resolved,
+        rid=getattr(prof, "rid", None),
+        updated=[entry_id],
+        content_hash=new_hash,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Private documents
+#
+# Summaries of the person's own unpublished work. Their own part
+# (``private_documents``), ``private`` by role default. An error, a log line or
+# an audit row names a document by its ``doc_id`` only, never by its title.
+# ---------------------------------------------------------------------------
+
+#: Where the private documents live, and the manifest role whose tier governs them.
+PRIVATE_DOCUMENTS_ROLE = "private_documents"
+
+
+def private_document_row(doc: PrivateDocumentRecord, *, with_text: bool = False) -> dict:
+    """One private document as a flat JSON dict; ``with_text`` adds its ``summary``."""
+    row = {
+        "doc_id": doc.doc_id,
+        "title": doc.name,
+        "kind": doc.kind,
+        "added_via": doc.added_via,
+        "added_at": doc.added_at.isoformat() if doc.added_at else None,
+    }
+    return {**row, "summary": doc.abstract} if with_text else row
+
+
+def _readable_private_documents(
+    service: Service, caller: Caller, ref: str
+) -> list[PrivateDocumentRecord]:
+    prof, viewer = service.load_visible(caller, ref)
+    explain = explain_tiers(prof.metadata)
+    if not artifact_visible(
+        explain, prof.metadata, PRIVATE_DOCUMENTS_URL, PRIVATE_DOCUMENTS_ROLE, viewer
+    ):
+        raise profile_missing(ref)
+    return prof.private_documents
+
+
+def list_private_documents(service: Service, caller: Caller, ref: str) -> list[dict]:
+    """This profile's private documents, without their text.
+
+    Gated exactly like :func:`list_seed_papers`, on the effective tier of
+    ``sources/private_documents.jsonld``.
+    """
+    return [private_document_row(d) for d in _readable_private_documents(service, caller, ref)]
+
+
+def get_private_document(service: Service, caller: Caller, ref: str, doc_id: str) -> dict:
+    """One private document with its ``summary``, gated like :func:`list_private_documents`."""
+    for doc in _readable_private_documents(service, caller, ref):
+        if doc.doc_id == doc_id:
+            return private_document_row(doc, with_text=True)
+    raise NotFound(f"no private document {doc_id!r} in this profile")
+
+
+def _private_document_problem(error: dict, text: str) -> str:
+    """One validation error as a sentence about the field the caller filled in."""
+    field = str((error.get("loc") or ("",))[0])
+    if field in ("name", "title"):
+        return f"title: give one, at most {PRIVATE_DOCUMENT_TITLE_MAX} characters"
+    if field == "abstract" and error.get("type") == "value_error":
+        return f"summary: {error['msg'].removeprefix('Value error, ')}"
+    if field == "abstract":
+        return (
+            f"summary: write {PRIVATE_DOCUMENT_TEXT_MIN} to {PRIVATE_DOCUMENT_TEXT_MAX} "
+            f"characters (this one has {len(text.strip())})"
+        )
+    return f"{field}: {error.get('msg')}"
+
+
+def add_private_document(
+    service: Service,
+    caller: Caller,
+    ref: str,
+    *,
+    title: str,
+    text: str,
+    kind: PrivateDocumentKind = "other",
+    added_via: PrivateDocumentAddedVia,
+) -> PrivateDocAddResult:
+    """Add one private document, held as the summary ``text``. The server picks its id.
+
+    A bad title or summary is ``Invalid``, with a sentence per field and never
+    the text itself; a full list is a ``Conflict``. Gated like every edit, with
+    the ``private_documents`` write scope.
+    """
+    from pydantic import ValidationError
+
+    store = service.store
+    prof = _load_for_edit(service, caller, ref)
+    try:
+        rec = PrivateDocumentRecord(
+            doc_id=new_private_doc_id(), name=title, abstract=text, kind=kind, added_via=added_via
+        )
+    except ValidationError as e:
+        problems = [
+            _private_document_problem(err, text if isinstance(text, str) else "")
+            for err in e.errors(include_input=False, include_url=False)
+        ]
+        raise Invalid("; ".join(problems)) from e
+    _write_scope(service, caller, prof, PRIVATE_DOCUMENTS_ROLE, {"count": 1})
+    added, _reason = prof.add_private_document(rec)
+    if not added:
+        full = f"the list is full ({PRIVATE_DOCUMENTS_MAX} documents)"
+        raise Conflict(full, detail=full)
+    resolved = prof.slug
+    new_hash = _content_hash(store, resolved)
+    _record(service, caller, prof, PRIVATE_DOCUMENTS_ROLE, [rec.doc_id], new_hash)
+    service.invalidate(resolved)
+    return PrivateDocAddResult(
+        slug=resolved, rid=getattr(prof, "rid", None), doc_id=rec.doc_id, content_hash=new_hash
+    )
+
+
+def remove_private_document(service: Service, caller: Caller, ref: str, doc_id: str) -> EditResult:
+    """Remove one private document by ``doc_id``. ``NotFound`` when there is none."""
+    store = service.store
+    prof = _load_for_edit(service, caller, ref)
+    if not any(d.doc_id == doc_id for d in prof.private_documents):
+        raise NotFound(f"no private document {doc_id!r} in this profile")
+    _write_scope(service, caller, prof, PRIVATE_DOCUMENTS_ROLE, {"doc_id": doc_id})
+    prof.remove_private_document(doc_id)
+    resolved = prof.slug
+    new_hash = _content_hash(store, resolved)
+    _record(service, caller, prof, PRIVATE_DOCUMENTS_ROLE, [doc_id], new_hash)
+    service.invalidate(resolved)
+    return EditResult(
+        slug=resolved,
+        rid=getattr(prof, "rid", None),
+        updated=[doc_id],
         content_hash=new_hash,
     )
 
@@ -1478,9 +1740,12 @@ def get_visibility(service: Service, caller: Caller, ref: str) -> VisibilityRepo
 
 
 __all__ = [
-    "SEED_PAPERS_URL",
+    "NOT_INTERESTED_PAPERS_ROLE",
+    "PRIVATE_DOCUMENTS_ROLE",
     "Service",
     "etag_for",
+    "add_not_interested_papers",
+    "add_private_document",
     "add_seed_papers",
     "add_work",
     "edit_metadata",
@@ -1494,12 +1759,18 @@ __all__ = [
     "get_summaries",
     "get_visibility",
     "list_files",
+    "list_not_interested_papers",
     "list_papers",
+    "list_private_documents",
     "list_profiles",
     "list_seed_papers",
+    "not_interested_paper_row",
+    "private_document_row",
     "profile_missing",
     "read_paper_text",
     "read_profile_text",
+    "remove_not_interested_paper",
+    "remove_private_document",
     "remove_seed_paper",
     "remove_work",
     "require_edit",

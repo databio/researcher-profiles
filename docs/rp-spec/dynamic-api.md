@@ -215,6 +215,14 @@ The interest seed papers (papers that define the person's interests, never
 works they wrote), in `seed_id` order. Page-based: `page_size` defaults to
 100, at most 500. **Response 200:** `{results, pagination, note}`.
 
+### GET /profiles/{slug}/not-interested-papers
+
+The [not-interested papers](index.md#not-interested-papers) (papers the person
+marked off-topic), in `entry_id` order. Paged like the seed papers: `page_size`
+defaults to 100, at most 500. Gated on the list's own tier, `private` by
+default; below it the answer is `404`. **Response 200:**
+`{results, pagination, note}`.
+
 ### GET /profiles/{slug}/papers/{paper_id}
 
 One paper: `fields`, the `summary` inline, `parts` (`summary` and `text`
@@ -327,7 +335,18 @@ holds for this profile that the archive does not carry. Values:
 The withheld classes are files a client may legitimately leave out of a push:
 
 - `fulltext`: everything under `sources/papers/`;
-- `index`: the search index, `.cache/embeddings.sqlite`.
+- `index`: the search index, everything under `embeddings/`;
+- `seed_papers`: `sources/seed_papers.jsonld`;
+- `not_interested_papers`: `sources/not_interested_papers.jsonld`;
+- `private_documents`: `sources/private_documents.jsonld`.
+
+A server MUST NOT store or open a database file a client sends, so it drops
+everything under `.cache/` and builds an index of its own when it wants one.
+
+A work is on one interest list only. When the server keeps one list and the
+archive carries the other, a work on both stays only on the kept one, so an old
+local copy cannot bring back a paper the person has since turned down. When the
+archive carries both, it stays only on the not-interested list.
 
 Under `replace`, one member of a class anywhere in the archive makes the
 archive authoritative for that whole class, and the live files of that class

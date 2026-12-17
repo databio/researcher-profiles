@@ -92,13 +92,21 @@ It is a JSON array with one entry per row:
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `source_type` | string | `expertise`, `soul`, `paper_summary`, `paper_abstract`, `grant`, `cv`, `web` |
+| `source_type` | string | `expertise`, `soul`, `paper_summary`, `paper_abstract`, `grant`, `cv`, `web`, `seed_abstract`, `private_document` |
 | `source_id` | string | Document identifier |
 | `chunk_index` | integer | Zero-based index within source |
 | `section` | string/null | Section heading |
 | `char_count` | integer | Chunk text length |
 
 The file does not contain the chunk text; fetch the source document to display a hit.
+
+Two types are **rank-only**: `seed_abstract`, cut from the
+[seed list](index.md#interest-seed-papers), and `private_document`, cut from the
+[private documents](index.md#private-documents). They shape the profile vector
+and are never a search hit, a passage or match evidence.
+[Not-interested papers](index.md#not-interested-papers) have no source type.
+They are never chunked, so they never enter a centroid or a score through the
+index.
 
 ---
 
@@ -110,13 +118,16 @@ the effective tier of the source artifact it was cut from (so a tier set on
 one file, a section tier such as `soul`, and `derivedFrom` inheritance all
 apply). A chunk whose source artifact is unknown is `private`. A chunk from a
 `private` source is itself `private` and MUST NOT appear in a public blob.
-`cv`, `web`, and `grant` chunks resolve to `private` by their role default and
-are dropped from a public blob accordingly.
+`cv`, `web`, `grant` and `private_document` chunks resolve to `private` by their
+role default and are dropped from a public blob accordingly. A `seed_abstract`
+chunk takes the tier of the seed list.
 
 The same rule governs every use of a chunk at serve time, not only the blob: a
 chunk the caller may not read MUST NOT be returned, and MUST NOT contribute to
 a score or to evidence shown to that caller (for example the chunk half of a
-`/match` score and its `top_papers`).
+`/match` score and its `top_papers`). A rank-only chunk (`seed_abstract`,
+`private_document`) is never returned as text, a hit or evidence at any tier,
+and still counts in centroids.
 
 Collection centroids MAY be computed over all chunks (including private)
 because a single averaged vector cannot reconstruct individual inputs.

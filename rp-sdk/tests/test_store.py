@@ -12,12 +12,15 @@ import pytest
 from researcher_profiles import ResearcherProfile
 from researcher_profiles.env import RetiredEnvVarError
 from researcher_profiles.errors import ProfileError, ProfileWriteError, WriteHookError
+from researcher_profiles.profile.folder import ProfileFolder
 from researcher_profiles.profile.storage import ArtifactStorage, DirectoryArtifactStorage
 from researcher_profiles.schema import (
+    PRIVATE_DOCUMENTS_URL,
     ArtifactRef,
     GrantRecord,
     PaperRecord,
     ProfileDocument,
+    ProfilePath,
     TrialRecord,
 )
 from researcher_profiles.store import (
@@ -32,7 +35,7 @@ from researcher_profiles.store.config import DATABASE_URL_ENV_VAR, PROFILES_ROOT
 from researcher_profiles.store.db import content_hash_for
 from researcher_profiles.store.sql import SqlArtifactStorage, SqlProfileStore
 
-from .factories import ADA, FakeBackend, build_profile_dir, tar_gz_of_dir
+from .factories import ADA, FakeBackend, build_profile_dir, private_document, tar_gz_of_dir
 from .test_profile import DictStorage
 
 
@@ -127,29 +130,27 @@ class TestStoreProtocol:
         "read, path",
         [
             (lambda s: s.document_bytes("jane-doe"), "profile.jsonld"),
-            (lambda s: s.artifact_bytes("jane-doe", "personality/SOUL.md"), "personality/SOUL.md"),
+            (
+                lambda s: s.artifact_bytes("jane-doe", ProfilePath("personality/SOUL.md")),
+                "personality/SOUL.md",
+            ),
         ],
         ids=["document", "soul"],
     )
     def test_served_bytes_are_the_published_bytes(self, both_stores, jane_doe_dir, read, path):
         assert read(both_stores) == (jane_doe_dir / path).read_bytes()
 
-    @pytest.mark.parametrize(
-        "content_url",
-        ["personality/nope.md", "../../etc/passwd"],
-        ids=["absent", "traversal"],
-    )
-    def test_an_unservable_artifact_is_a_miss_not_a_read(self, both_stores, content_url):
+    def test_a_file_the_store_does_not_hold_is_a_miss(self, both_stores):
         with pytest.raises(ProfileNotFoundError):
-            both_stores.artifact_bytes("jane-doe", content_url)
+            both_stores.artifact_bytes("jane-doe", ProfilePath("personality/nope.md"))
 
     def test_content_hash_agrees_with_the_profile(self, both_stores):
         prof = both_stores.get("jane-doe")
         assert both_stores.content_hash("jane-doe") == prof.content_hash()
         assert both_stores.content_hash("jane-doe").startswith("sha256:")
 
-    def test_export_directory_round_trips(self, both_stores, jane_doe_dir, tmp_path):
-        out = both_stores.export_directory("jane-doe", tmp_path / "exported")
+    def test_export_folder_round_trips(self, both_stores, jane_doe_dir, tmp_path):
+        out = both_stores.export_folder("jane-doe", tmp_path / "exported").root
         assert _relative_files(out) == _relative_files(jane_doe_dir)
         for rel in _relative_files(out):
             assert _sha256(out / rel) == _sha256(jane_doe_dir / rel), rel
@@ -251,11 +252,11 @@ class TestStoreProtocol:
         reloaded = both_stores.get("clin").trials
         assert [(t.nct_id, t.enrollment) for t in reloaded] == [("NCT01234567", 40)]
 
-    def test_commit_directory_makes_a_staged_tree_live(self, both_stores, tmp_path):
+    def test_commit_folder_makes_a_staged_tree_live(self, both_stores, tmp_path):
         staging = build_profile_dir(
             tmp_path / "staged", name="Staged Person", rid="local:staged-d4e5f6", summaries=False
         )
-        result = both_stores.commit_directory("staged-person", staging)
+        result = both_stores.commit_folder("staged-person", ProfileFolder(staging))
         assert (result.slug, result.rid, result.name) == (
             "staged-person",
             "local:staged-d4e5f6",
@@ -263,12 +264,12 @@ class TestStoreProtocol:
         )
         assert both_stores.get("staged-person").name == "Staged Person"
 
-    def test_commit_directory_rejects_a_tree_that_does_not_load(self, both_stores, tmp_path):
+    def test_commit_folder_rejects_a_tree_that_does_not_load(self, both_stores, tmp_path):
         broken = tmp_path / "broken"
         broken.mkdir()
         (broken / "profile.jsonld").write_text("{not json", encoding="utf-8")
         with pytest.raises(UploadError):
-            both_stores.commit_directory("broken", broken)
+            both_stores.commit_folder("broken", ProfileFolder(broken))
 
 
 class TestStoreDifferences:
@@ -328,13 +329,16 @@ class TestStoreDifferences:
             empty_sql_store.put(jane_doe)
         assert empty_sql_store.list_slugs() == []
 
-    def test_a_sql_commit_reports_the_staged_index(self, sql_store, tmp_path):
-        """The staged index is stored (and restored on export), so ``indexed=True`` is honest."""
+    @pytest.mark.parametrize("build", [False, True], ids=["as-sent", "built-here"])
+    def test_a_commit_opens_no_index_that_came_with_the_folder(
+        self, both_stores, tmp_path, fake_backend, build
+    ):
+        """``indexed`` says whether the store holds vectors, not whether a file arrived."""
         staging = build_profile_dir(
             tmp_path / "st", rid="local:st-e5f607", summaries=False, index="sqlite"
         )
-        result = sql_store.commit_directory("st", staging, build_missing_index=True)
-        assert result.indexed is True
+        result = both_stores.commit_folder("st", ProfileFolder(staging), build_index=build)
+        assert result.indexed is build
 
     @pytest.mark.parametrize(
         "kwargs, env, expected",
@@ -502,11 +506,11 @@ class TestRegistryProofStrip:
         store.create(self._doc(self.LOCAL), slug="lee")
         store.merge_into(
             "lee",
-            self._staged(tmp_path),
+            ProfileFolder(self._staged(tmp_path)),
             survivor_ref=None,
             survivor_rid=ADA,
             survivor_slug="lee",
-            build_missing_index=False,
+            build_index=False,
         )
         _assert_proof_stripped(store, "lee")
 
@@ -724,12 +728,14 @@ class TestArtifactStorageContract:
     def test_delete_artifact_removes_one_file(self, stored_profile):
         storage = stored_profile.storage
         with stored_profile.write_unit("test"):
-            storage.write_artifact("notes/extra.md", "Extra.\n", role="customNote", name="Extra")
-        assert storage.artifact_text("notes/extra.md") == "Extra.\n"
+            storage.write_artifact(
+                ProfilePath("notes/extra.md"), "Extra.\n", role="customNote", name="Extra"
+            )
+        assert storage.artifact_text(ProfilePath("notes/extra.md")) == "Extra.\n"
         for _ in range(2):
             with stored_profile.write_unit("test"):
-                storage.delete_artifact("notes/extra.md")
-        assert storage.artifact_text("notes/extra.md") is None
+                storage.delete_artifact(ProfilePath("notes/extra.md"))
+        assert storage.artifact_text(ProfilePath("notes/extra.md")) is None
 
 
 class TestSqlArtifactHash:
@@ -738,7 +744,9 @@ class TestSqlArtifactHash:
         profile = ResearcherProfile(sql_storage)
         for text in ("One.\n", "Two.\n"):
             with profile.write_unit("test"):
-                sql_storage.write_artifact("notes/extra.md", text, role="customNote", name="Extra")
+                sql_storage.write_artifact(
+                    ProfilePath("notes/extra.md"), text, role="customNote", name="Extra"
+                )
         parts, subjects = sql_storage.build_manifest()
         (ref,) = [r for r in parts + subjects if r.content_url == "notes/extra.md"]
         assert ref.sha256 == hashlib.sha256(b"Two.\n").hexdigest()
@@ -756,16 +764,18 @@ class TestVerbatimArtifactBodies:
         target.write_bytes(self.LONE_CR.encode("utf-8"))
 
         file_storage = DirectoryArtifactStorage(jane_doe_dir)
-        assert file_storage.artifact_text(rel) == self.LONE_CR
+        assert file_storage.artifact_text(ProfilePath(rel)) == self.LONE_CR
 
         # The manifest is what an ingest walks, so regenerate it before the store can hold the body.
         ResearcherProfile.from_files(jane_doe_dir).build_manifest(write=True)
         prof = ResearcherProfile.from_files(jane_doe_dir)
         profile_id = empty_sql_store.put(prof)
         sql_storage = SqlArtifactStorage(empty_sql_store, profile_id, slug="jane-doe", rid=prof.rid)
-        assert sql_storage.artifact_text(rel) == self.LONE_CR
-        assert empty_sql_store.artifact_bytes(profile_id, rel) == self.LONE_CR.encode("utf-8")
-        out = empty_sql_store.export_directory(profile_id, tmp_path / "out")
+        assert sql_storage.artifact_text(ProfilePath(rel)) == self.LONE_CR
+        assert empty_sql_store.artifact_bytes(profile_id, ProfilePath(rel)) == self.LONE_CR.encode(
+            "utf-8"
+        )
+        out = empty_sql_store.export_folder(profile_id, tmp_path / "out").root
         assert (out / rel).read_bytes() == self.LONE_CR.encode("utf-8")
 
 
@@ -877,7 +887,9 @@ class TestSqlVectorsAtQueryTime:
     def test_materialization_only_exports_and_reuses_its_temp_dir(
         self, indexed_sql_store, monkeypatch
     ):
-        """The temp dir is the graph's, which needs no embeddings: re-embedding here would be waste."""
+        """The temp dir is the graph's, which needs no embeddings: re-embedding here would be waste.
+
+        It outlives an edit another process makes, so it never holds a private document."""
         import types
 
         import researcher_profiles.embeddings as emb
@@ -890,12 +902,74 @@ class TestSqlVectorsAtQueryTime:
         monkeypatch.setattr(emb, "build_index", _never)
         state = types.SimpleNamespace(service=Service(indexed_sql_store))
         request = types.SimpleNamespace(app=types.SimpleNamespace(state=state))
+        indexed_sql_store.get("jane-doe").add_private_document(private_document())
         root = materialize_store_to_tempdir(request, indexed_sql_store)
         assert (Path(root) / "jane-doe" / "profile.jsonld").is_file()
+        assert not (Path(root) / "jane-doe" / "sources" / "private_documents.jsonld").exists()
         assert not (Path(root) / "jane-doe" / ".cache" / "embeddings.sqlite").exists()
         # The flat form travels instead, so the export is still rankable.
         assert (Path(root) / "jane-doe" / "embeddings" / "index.json").is_file()
         assert materialize_store_to_tempdir(request, indexed_sql_store) == root
+
+
+class TestPrivateDocuments:
+    """Summaries of unpublished work: private by default, and one set of rules on every path."""
+
+    def _ada(self, store):
+        store.create(ProfileDocument(name="Ada", rid=ADA, provenance="third_party"), slug="ada")
+        return store.get("ada")
+
+    @staticmethod
+    def _ids(store) -> list[str]:
+        return [d.doc_id for d in store.get("ada").storage.load_private_documents()]
+
+    def test_add_and_remove_persist_at_the_private_tier(self, any_store, tmp_path):
+        prof = self._ada(any_store)
+        kinds = []
+        any_store.add_pre_commit_hook(lambda ctx: kinds.append(ctx.kind))
+        assert any_store.get("ada").add_private_document(private_document("d1a")) == (True, None)
+        assert prof.add_private_document(private_document("d1a")) == (False, "duplicate")
+        prof.add_private_document(private_document("d2b"))
+        assert kinds == ["private_documents"] * 2
+        assert self._ids(any_store) == ["d1a", "d2b"]
+        stored = any_store.get("ada")
+        assert stored.private_documents[0].added_at is not None
+        assert stored.papers == []  # never a work
+        [entry] = [p for p in stored.build_manifest() if p.role == "private_documents"]
+        assert (entry.content_url, entry.visibility) == (
+            "sources/private_documents.jsonld",
+            "private",
+        )
+        assert prof.remove_private_document("d1a") is True
+        assert prof.remove_private_document("d1a") is False
+        assert self._ids(any_store) == ["d2b"]
+        out = any_store.export_folder("ada", tmp_path / "out")
+        doc = json.loads(out.read(PRIVATE_DOCUMENTS_URL))
+        assert [e["doc_id"] for e in doc["hasPart"]] == ["d2b"]
+
+    @pytest.mark.parametrize(
+        "docs",
+        [
+            pytest.param(
+                lambda: [private_document().model_copy(update={"abstract": "Short."})],
+                id="text-too-short",
+            ),
+            pytest.param(lambda: [private_document("d1a")] * 2, id="repeated-id"),
+            pytest.param(lambda: [private_document(f"d{i:03d}") for i in range(51)], id="over-cap"),
+        ],
+    )
+    def test_a_direct_save_obeys_the_same_rules(self, any_store, docs):
+        prof = self._ada(any_store)
+        prof.add_private_document(private_document("dkept"))
+        with pytest.raises(ValueError):
+            prof.save_private_documents(docs())
+        assert self._ids(any_store) == ["dkept"]
+
+    def test_a_full_list_refuses(self, any_store):
+        prof = self._ada(any_store)
+        prof.save_private_documents([private_document(f"d{i:03d}") for i in range(50)])
+        assert prof.add_private_document(private_document("dnew")) == (False, "over_cap")
+        assert len(self._ids(any_store)) == 50
 
 
 class TestSeedPapers:
@@ -925,7 +999,7 @@ class TestSeedPapers:
         )
         assert entry.role == "seed_papers"
         assert entry.visibility == "private"
-        out = any_store.export_directory("ada", tmp_path / "out")
+        out = any_store.export_folder("ada", tmp_path / "out").root
         doc = json.loads((out / "sources" / "seed_papers.jsonld").read_text())
         assert [e["name"] for e in doc["hasPart"]] == ["Seed one", "Seed two"]
 
@@ -944,9 +1018,9 @@ class TestSeedPapers:
                 {"title": "Too many", "openalex_id": "W103"},
             )
         ]
-        added, skipped = prof.add_seed_papers(incoming)
-        assert [s.seed_id for s in added] == ["W102"]
-        assert [(s.title, why) for s, why in skipped] == [
+        changes = prof.add_seed_papers(incoming)
+        assert [s.seed_id for s in changes.added] == ["W102"]
+        assert [(s.title, why) for s, why in changes.skipped] == [
             ("Again", "already_seed"),
             ("Mine", "already_authored"),
             ("Too many", "over_cap"),
@@ -958,3 +1032,91 @@ class TestSeedPapers:
             "W101",
             "doi:10.1093/seed.two",
         ]
+
+    @staticmethod
+    def _unwanted(**fields):
+        from researcher_profiles.schema import NotInterestedPaperRecord
+
+        return NotInterestedPaperRecord.model_validate({"title": "Unwanted", **fields})
+
+    @staticmethod
+    def _lists(prof) -> tuple[list[str], list[str]]:
+        """Both lists as stored, read past the profile's caches."""
+        return (
+            [s.seed_id for s in prof.storage.load_seed_papers()],
+            [e.entry_id for e in prof.storage.load_not_interested_papers()],
+        )
+
+    def test_a_work_moves_between_the_lists_in_one_write(self, any_store):
+        """The latest statement wins, so a paper never both pulls and pushes the feed."""
+        from researcher_profiles.embeddings.chunking import enumerate_source_chunks
+        from researcher_profiles.schema import SeedPaperRecord
+
+        self._seeded(any_store)
+        writes = []
+        any_store.add_pre_commit_hook(
+            lambda ctx: writes.append((ctx.kind, *self._lists(ctx.profile)))
+        )
+        prof = any_store.get("ada")
+
+        # The same work by its DOI, though the new record also has an OpenAlex id.
+        out = prof.add_not_interested_papers(
+            [self._unwanted(openalex_id="W102", doi="10.1093/SEED.two")]
+        )
+        assert out.moved == ["doi:10.1093/seed.two"]
+        assert writes == [("not_interested_papers", ["W101"], ["W102"])]
+        assert self._lists(any_store.get("ada")) == (["W101"], ["W102"])
+        assert [s.seed_id for s in prof.seed_papers] == ["W101"]  # the open profile agrees
+
+        stored = any_store.get("ada")
+        entry = next(p for p in stored.build_manifest() if p.role == "not_interested_papers")
+        assert entry.visibility == "private"
+        assert "W102" not in {c.source_id for c in enumerate_source_chunks(stored)}
+
+        writes.clear()
+        back = prof.add_seed_papers([SeedPaperRecord(title="Seed two", doi="10.1093/seed.two")])
+        assert back.moved == ["W102"]
+        assert writes == [("seed_papers", ["W101", "doi:10.1093/seed.two"], [])]
+        assert self._lists(any_store.get("ada")) == (["W101", "doi:10.1093/seed.two"], [])
+
+    def test_a_refused_record_moves_nothing(self, any_store, monkeypatch):
+        from researcher_profiles.profile import researcher_profile as rp_mod
+        from researcher_profiles.schema import SeedPaperRecord
+
+        prof = self._seeded(any_store)
+        prof.add_not_interested_papers([self._unwanted(openalex_id="W55")])
+        monkeypatch.setattr(rp_mod, "SEED_PAPERS_MAX", 2)
+        out = prof.add_seed_papers([SeedPaperRecord(title="Full", openalex_id="W55")])
+        assert ([why for _, why in out.skipped], out.moved) == (["over_cap"], [])
+        out = prof.add_not_interested_papers(
+            [self._unwanted(openalex_id="W900"), self._unwanted(openalex_id="W55")]
+        )
+        assert [why for _, why in out.skipped] == ["already_authored", "already_listed"]
+        assert self._lists(any_store.get("ada")) == (["W101", "doi:10.1093/seed.two"], ["W55"])
+
+    def test_a_full_not_interested_list_evicts_its_oldest(self, any_store, monkeypatch):
+        from researcher_profiles.profile import researcher_profile as rp_mod
+
+        monkeypatch.setattr(rp_mod, "NOT_INTERESTED_PAPERS_MAX", 3)
+        prof = self._seeded(any_store)
+        prof.save_not_interested_papers(
+            [
+                self._unwanted(openalex_id="W1", added_at="2026-03-01T00:00:00"),  # no time zone
+                self._unwanted(openalex_id="W2", added_at="2026-02-01T00:00:00Z"),
+                self._unwanted(openalex_id="W3"),  # undated: the first to go
+            ]
+        )
+        # A new paper with no date is new, not the oldest.
+        out = prof.add_not_interested_papers([self._unwanted(openalex_id="W4")])
+        assert ([e.entry_id for e in out.added], out.evicted) == (["W4"], ["W3"])
+        out = prof.add_not_interested_papers(
+            [
+                self._unwanted(openalex_id="W5", added_at="2026-04-01T00:00:00Z"),
+                self._unwanted(openalex_id="W6", added_at="2020-01-01T00:00:00Z"),
+            ]
+        )
+        assert ([e.entry_id for e in out.added], out.evicted) == (["W5"], ["W6", "W2"])
+        assert self._lists(any_store.get("ada"))[1] == ["W1", "W4", "W5"]
+        assert prof.remove_not_interested_paper("W4") is True
+        assert prof.remove_not_interested_paper("W4") is False
+        assert self._lists(any_store.get("ada"))[1] == ["W1", "W5"]

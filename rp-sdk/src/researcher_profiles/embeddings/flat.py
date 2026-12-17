@@ -27,8 +27,10 @@ import numpy as np
 
 from ..build_state import BuildState
 from ..privacy import ViewerTier, chunk_source_tiers, tier_allows
-from ..schema import ProfileDocument
+from ..profile.folder import ProfileFolder
+from ..schema import FLAT_INDEX_URL, ProfileDocument, ProfilePath
 from ..schema.jsonld import canonical_dumps
+from ..schema.manifest import flat_index_paths
 from ..utils.clock import now_iso
 from ..utils.const import EMBEDDING_PROBE_TEXT
 from ..utils.paths import cache_dir
@@ -37,6 +39,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from .backends import EmbeddingBackend
 from ._sqlite import connect_vec, ensure_schema, read_index_meta, serialize_vec, write_index_meta
 from .backends import encoder_for, same_space
+from .chunking import RANK_ONLY_SOURCE_TYPES
 from .profile_vec import blend_centroid
 
 logger = logging.getLogger(__name__)
@@ -392,9 +395,11 @@ class FlatEmbeddingIndex:
         the index. The check lives here so bytes fetched over HTTP get it too.
         """
         index = json.loads(index_json)
+        name = flat_index_paths(index)[0].segments[-1]
         dim = int(index["dim"])
         count = int(index["count"])
-        name = str(index["file"])
+        if dim <= 0 or count < 0:
+            raise ValueError(f"{name}: dim {dim} and count {count} describe no vectors")
 
         expected = count * dim * 4
         if len(blob) != expected:
@@ -412,23 +417,34 @@ class FlatEmbeddingIndex:
                 )
         vectors = np.frombuffer(blob, dtype=_F32_LE).reshape(count, dim)
         chunks = json.loads(chunks_json)
+        if not isinstance(chunks, list) or len(chunks) != count:
+            raise ValueError(f"{name}: its chunks file does not describe {count} rows")
+        if not all(isinstance(c, dict) for c in chunks):
+            raise ValueError(f"{name}: its chunks file holds an entry that is not an object")
         return cls(index, vectors, chunks, backend=backend)
 
     @classmethod
     def load(
         cls,
-        embeddings_dir: str | Path,
+        profile_dir: str | Path,
         *,
         backend: "EmbeddingBackend | None" = None,
     ) -> "FlatEmbeddingIndex":
-        """Read the three published files from a directory. See :meth:`from_bytes`."""
-        embeddings_dir = Path(embeddings_dir)
-        index_json = (embeddings_dir / "index.json").read_bytes()
-        index = json.loads(index_json)
-        blob = (embeddings_dir / index["file"]).read_bytes()
-        chunks_name = Path(index["file"]).stem + ".chunks.json"
-        chunks_json = (embeddings_dir / chunks_name).read_bytes()
-        return cls.from_bytes(index_json, blob, chunks_json, backend=backend)
+        """Read the three files under a profile's ``embeddings/``. See :meth:`from_bytes`.
+
+        Raises :class:`FileNotFoundError` when one is absent.
+        """
+        folder = ProfileFolder(profile_dir)
+
+        def need(path: ProfilePath) -> bytes:
+            data = folder.read(path)
+            if data is None:
+                raise FileNotFoundError(f"{profile_dir} holds no file {path}")
+            return data
+
+        index_json = need(FLAT_INDEX_URL)
+        blob, chunks = flat_index_paths(json.loads(index_json))
+        return cls.from_bytes(index_json, need(blob), need(chunks), backend=backend)
 
     # --- properties ------------------------------------------------------
 
@@ -470,7 +486,7 @@ class FlatEmbeddingIndex:
         """Cosine top-``k`` over the stored vectors, most similar first.
 
         Rows are normalized on the fly when ``normalized`` is false (spec
-        section 4).
+        section 4). A rank-only row (section 5) is never a hit.
         """
         q = np.asarray(query_vec, dtype=np.float32).reshape(-1)
         if q.shape[0] != self.dim:
@@ -482,10 +498,13 @@ class FlatEmbeddingIndex:
         if qn:
             q = q / qn
         scores = mat @ q
-        order = np.argsort(-scores)[: max(0, k)]
+        order = [
+            i
+            for i in map(int, np.argsort(-scores))
+            if self._chunks[i]["source_type"] not in RANK_ONLY_SOURCE_TYPES
+        ]
         hits: list[FlatHit] = []
-        for i in order:
-            i = int(i)
+        for i in order[: max(0, k)]:
             c = self._chunks[i]
             cosine = float(scores[i])
             hits.append(
@@ -570,22 +589,24 @@ def rebuild_sqlite_from_flat(profile_dir: str | Path, *, backend=None):
     The flat form is lossy (no text, public rows only), so ``build_index``
     stays the authoritative rebuild. Text comes from re-chunking the on-disk
     sources; vectors come from the ``.bin`` by ``(source_type, source_id,
-    chunk_index)``. Rows missing from the flat form are re-embedded when
-    ``backend`` is given, else skipped.
+    chunk_index)``, when the row describes a chunk of the same section and
+    length: a row left from before an edit is not reused. Rows missing from the
+    flat form are re-embedded when ``backend`` is given, else skipped.
     """
     from .cache import IndexReport, SqliteEmbeddingIndex, _sha256
 
     profile_dir = Path(profile_dir)
-    flat = FlatEmbeddingIndex.load(profile_dir / "embeddings")
+    flat = FlatEmbeddingIndex.load(profile_dir)
     dim = flat.dim
     backend_name = flat.backend_spec
 
     idx = SqliteEmbeddingIndex(profile_dir)
     chunks = idx._enumerate_chunks()
 
-    vec_by_key: dict[tuple[str, str, int], np.ndarray] = {}
+    vec_by_key: dict[tuple, np.ndarray] = {}
     for i, c in enumerate(flat.chunks):
-        vec_by_key[(c["source_type"], c["source_id"], c["chunk_index"])] = flat.vectors[i]
+        key = (c["source_type"], c["source_id"], c["chunk_index"])
+        vec_by_key[(*key, c.get("section"), c.get("char_count"))] = flat.vectors[i]
 
     if idx.db_path.exists():
         idx.db_path.unlink()
@@ -606,7 +627,7 @@ def rebuild_sqlite_from_flat(profile_dir: str | Path, *, backend=None):
         now = now_iso()
         for ch in chunks:
             key = (ch.source_type, ch.source_id, ch.chunk_index)
-            vec = vec_by_key.get(key)
+            vec = vec_by_key.get((*key, ch.section, len(ch.text)))
             if vec is None:
                 if backend is None:
                     report.skipped += 1

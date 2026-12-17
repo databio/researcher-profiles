@@ -12,6 +12,7 @@ from typing import Any, Literal
 from pydantic import Field, model_validator
 
 from ._common import ACCESS_RIGHTS_KEY, Visibility, _Base, role_default_visibility
+from ._path import ProfilePath
 from .jsonld import JsonLdModel
 
 
@@ -284,10 +285,14 @@ class InterestEvidence(JsonLdModel):
     papers: list[str] = []
     #: Share of the profile's papers that carry the concept, in ``[0, 1]``.
     share: float | None = Field(default=None, ge=0, le=1)
+    #: For a MeSH concept: the share of the papers on which it is a major
+    #: topic. ``share`` stays the share that carry it at all.
+    major_share: float | None = Field(default=None, ge=0, le=1)
 
 
 #: Who said so. ``declared``: the person. ``inferred``: computed from papers or
-#: written by a model. ``imported``: copied from another record (e.g. ORCID).
+#: from votes on papers, or written by a model. ``imported``: copied from
+#: another record (e.g. ORCID).
 InterestMethod = Literal["declared", "inferred", "imported"]
 
 
@@ -296,10 +301,12 @@ class ResearchInterest(JsonLdModel):
 
     Modeled on the Weighted Interest Ontology pattern (person ->
     ``wi:WeightedInterest`` -> topic, with ``wi:weight``). ``weight`` is signed
-    in ``[-1, 1]``: +1 a core interest, 0 declared neutral, -1 a hard exclude,
-    and values between -1 and 0 mean rank lower. A missing weight means
-    *unknown*, never 0, which is why an inferred entry built from paper counts
-    carries its share in ``evidence`` and leaves ``weight`` unset.
+    in ``[-1, 1]``: +1 a core interest, 0 declared neutral, -1 a hard exclude
+    when the entry is ``declared``, and any other negative value means rank
+    lower. A missing weight means *unknown*, never 0, which is why an inferred
+    entry built from paper counts carries its share in ``evidence`` and leaves
+    ``weight`` unset. An inferred entry built from what the person judged
+    (votes on papers) may carry one.
 
     Several entries may cover one concept; :func:`effective_interests` picks
     the one that counts.
@@ -469,14 +476,14 @@ class SiteCapabilities(_Base):
 class ArtifactRef(JsonLdModel):
     """One manifest entry: a typed link to one artifact (file) inside the profile.
 
-    ``contentUrl`` is always a relative path, so a profile stays portable
-    across servers.
+    ``contentUrl`` is always a relative path inside the profile, so a profile
+    stays portable across servers, and a file has one spelling.
     """
 
     type_: str | None = Field(default="DigitalDocument", alias="@type")
     name: str | None = None
     encoding_format: str | None = Field(default=None, alias="encodingFormat")
-    content_url: str = Field(alias="contentUrl")
+    content_url: ProfilePath = Field(alias="contentUrl")
     role: str | None = None
     paper_id: str | None = Field(default=None, alias="paperId")
     #: Size and digest, so a consumer can budget or verify a fetch.

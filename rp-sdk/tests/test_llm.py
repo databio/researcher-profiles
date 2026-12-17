@@ -386,18 +386,20 @@ class TestGenerativePersona:
         assert bad_text in excinfo.value.raw_text
 
 
-class TestSeedPapersAreNeverEvidence:
-    """An interest seed's abstract is never retrieved as the researcher's own text."""
+class TestRankOnlyChunksAreNeverEvidence:
+    """A seed's abstract or a private document is never retrieved as the researcher's own text."""
 
-    @pytest.mark.parametrize("source_types", [None, ["paper_summary", "seed_abstract"]])
+    @pytest.mark.parametrize(
+        "source_types", [None, ["paper_summary", "seed_abstract", "private_document"]]
+    )
     @pytest.mark.parametrize("method", ["ask", "review", "innovate", "riff"])
-    def test_retrieval_leaves_out_seed_abstracts(self, jane_doe, method, source_types):
+    def test_retrieval_leaves_out_rank_only_chunks(self, jane_doe, method, source_types):
         stub_llm(jane_doe, _GENERATIVE_RESPONSE.get(method, "hello world"))
 
         getattr(jane_doe.persona, method)("chromatin", source_types=source_types)
 
         types = jane_doe.index.search.call_args.kwargs["filter"]["source_type"]
-        assert "seed_abstract" not in types
+        assert not {"seed_abstract", "private_document"} & set(types)
         assert "paper_summary" in types
 
 

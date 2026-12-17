@@ -57,7 +57,9 @@ from .models.published import (
 from .profile.export import ProfileExportBundle
 from .schema import (
     GrantsDocument,
+    NotInterestedPapersDocument,
     PapersDocument,
+    PrivateDocumentsDocument,
     ProfileDocument,
     SeedPapersDocument,
     SummaryFile,
@@ -74,6 +76,10 @@ _SCHEMA_MODELS = {
     "trials_jsonld": TrialsDocument,  # sources/trials.jsonld (optional, clinical)
     # sources/seed_papers.jsonld (optional; interest, never authorship)
     "seed_papers_jsonld": SeedPapersDocument,
+    # sources/not_interested_papers.jsonld (optional; papers marked off-topic)
+    "not_interested_papers_jsonld": NotInterestedPapersDocument,
+    # sources/private_documents.jsonld (optional; private, rank-only, never a work)
+    "private_documents_jsonld": PrivateDocumentsDocument,
     "summary_file": SummaryFile,  # sources/summaries/*.summary.md frontmatter
     # Published static-site artifacts. profile.jsonld and papers.jsonld are
     # the same documents authored and published, so the entries above cover both.

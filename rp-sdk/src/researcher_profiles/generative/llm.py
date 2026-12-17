@@ -297,10 +297,10 @@ def _grounded(self, resp: LLMResponse) -> bool:
 def _source_type_kwargs(source_types: Optional[list[str]]) -> dict:
     """Retrieval kwargs for a caller limited to ``source_types``.
 
-    ``None`` means every chunk type. Rank-only chunks (interest seed papers)
-    are always left out: they are not the researcher's own text, so they are
-    never evidence. The filter is applied at the query, not after, so hidden
-    chunks cannot crowd out the ones the caller may see.
+    ``None`` means every chunk type. Rank-only chunks (interest seeds, private
+    documents) are always left out: they are never evidence. The filter is
+    applied at the query, not after, so hidden chunks cannot crowd out the ones
+    the caller may see.
     """
     from ..embeddings.chunking import RANK_ONLY_SOURCE_TYPES
     from ..privacy import CHUNK_SOURCE_TYPE_ROLE

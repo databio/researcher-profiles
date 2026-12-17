@@ -39,6 +39,17 @@ const ROLE_TO_SCHEMA: Record<string, string> = {
   works: "papers_jsonld",
 };
 
+// The path rule for a manifest `contentUrl`, as the profile schema states it.
+const CONTENT_URL = new RegExp(
+  profileSchema.$defs.ArtifactRef.properties.contentUrl.pattern,
+  "u",
+);
+
+/** Whether `value` is a plain relative path to a file of the profile. */
+export function isContentUrl(value: unknown): boolean {
+  return typeof value === "string" && CONTENT_URL.test(value);
+}
+
 export function validateAgainstSchema(
   schemaId: string,
   data: unknown,

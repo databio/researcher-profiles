@@ -78,6 +78,8 @@ READ_CALLER_PARAMS = frozenset({"as"})
 PROFILES_PAGE = (100, 1000)
 #: ``GET /profiles/{slug}/seed-papers``: (default, max) rows per page.
 SEED_PAPERS_PAGE = (100, 500)
+#: ``GET /profiles/{slug}/not-interested-papers``: (default, max) rows per page.
+NOT_INTERESTED_PAPERS_PAGE = (100, 500)
 
 
 def _rid_filter(values: list[str]) -> Optional[list[str]]:
@@ -477,6 +479,28 @@ def list_seed_papers(
     reject_unknown_params(request, READ_CALLER_PARAMS | PAGE_PARAMS)
     rows = svc.list_seed_papers(service, caller, slug)
     rows.sort(key=lambda r: str(r.get("seed_id") or ""))
+    _no_store(response)
+    return paginate(rows, paging).model_dump(mode="json")
+
+
+@public_router.get("/profiles/{slug}/not-interested-papers")
+def list_not_interested_papers(
+    slug: str,
+    request: Request,
+    response: Response,
+    service: Service = Depends(get_service),
+    caller: Caller = Depends(get_read_caller),
+    paging: PageRequest = Depends(page_params(*NOT_INTERESTED_PAPERS_PAGE)),
+) -> dict:
+    """The papers the person marked off-topic: the negative counterpart of the seeds.
+
+    Gated on the tier of ``sources/not_interested_papers.jsonld``, ``private``
+    by default: a caller below it gets the profile's 404. Page-based
+    ``{results, pagination}``, in ``entry_id`` order.
+    """
+    reject_unknown_params(request, READ_CALLER_PARAMS | PAGE_PARAMS)
+    rows = svc.list_not_interested_papers(service, caller, slug)
+    rows.sort(key=lambda r: r["entry_id"])
     _no_store(response)
     return paginate(rows, paging).model_dump(mode="json")
 

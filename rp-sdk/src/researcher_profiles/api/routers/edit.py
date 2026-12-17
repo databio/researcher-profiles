@@ -13,6 +13,7 @@ from ...errors import Invalid
 from ...models.api import (
     EditResult,
     MetadataPatch,
+    NotInterestedAddResult,
     SeedAddResult,
     VisibilityPatch,
     VisibilityReport,
@@ -104,6 +105,14 @@ def delete_profile_work(
     return svc.remove_work(service, caller, slug, paper_id, base_version=base_version)
 
 
+def _records(body: dict) -> list:
+    """The ``records`` list of a listed-papers body; anything else is a 400."""
+    records = body.get("records") if isinstance(body, dict) else None
+    if not isinstance(records, list):
+        raise Invalid('body must be {"records": [...]}')
+    return records
+
+
 @edit_router.post("/profiles/{slug}/seed-papers", response_model=SeedAddResult, status_code=201)
 def add_profile_seed_papers(
     slug: str,
@@ -114,14 +123,11 @@ def add_profile_seed_papers(
     """Add interest seed papers: ``{"records": [...]}``, already-resolved metadata.
 
     Each record needs a ``title`` and an ``openalex_id`` or ``doi``. A work
-    already a seed or already an authored work is skipped and reported; the
-    server makes no network call. Typed as a dict so a malformed record is a
-    400 naming it.
+    already a seed or already an authored work is skipped and reported; one on
+    the not-interested list leaves it. The server makes no network call. Typed
+    as a dict so a malformed record is a 400 naming it.
     """
-    records = body.get("records") if isinstance(body, dict) else None
-    if not isinstance(records, list):
-        raise Invalid('body must be {"records": [...]}')
-    return svc.add_seed_papers(service, caller, slug, records, added_via="owner")
+    return svc.add_seed_papers(service, caller, slug, _records(body), added_via="owner")
 
 
 @edit_router.delete("/profiles/{slug}/seed-papers/{seed_id:path}", response_model=EditResult)
@@ -133,6 +139,39 @@ def delete_profile_seed_paper(
 ) -> EditResult:
     """Remove one interest seed paper by ``seed_id`` (a ``W…`` id or ``doi:<doi>``)."""
     return svc.remove_seed_paper(service, caller, slug, seed_id)
+
+
+@edit_router.post(
+    "/profiles/{slug}/not-interested-papers",
+    response_model=NotInterestedAddResult,
+    status_code=201,
+)
+def add_profile_not_interested_papers(
+    slug: str,
+    body: dict,
+    service: Service = Depends(get_service),
+    caller: Caller = Depends(get_caller),
+) -> NotInterestedAddResult:
+    """Add papers the person marks off-topic: ``{"records": [...]}``, as for seeds.
+
+    A work already listed or already an authored work is skipped and reported;
+    one on the seed list leaves it. Past the cap the oldest entries are dropped
+    and reported; nothing is refused.
+    """
+    return svc.add_not_interested_papers(service, caller, slug, _records(body), added_via="owner")
+
+
+@edit_router.delete(
+    "/profiles/{slug}/not-interested-papers/{entry_id:path}", response_model=EditResult
+)
+def delete_profile_not_interested_paper(
+    slug: str,
+    entry_id: str,
+    service: Service = Depends(get_service),
+    caller: Caller = Depends(get_caller),
+) -> EditResult:
+    """Remove one not-interested paper by ``entry_id`` (a ``W…`` id or ``doi:<doi>``)."""
+    return svc.remove_not_interested_paper(service, caller, slug, entry_id)
 
 
 @edit_router.get("/profiles/{slug}/visibility", response_model=VisibilityReport)

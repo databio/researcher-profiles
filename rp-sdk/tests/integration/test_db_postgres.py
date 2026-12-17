@@ -58,7 +58,7 @@ class TestPostgresStore:
 
     def test_the_full_round_trip_holds(self, pg_store, jane_doe, jane_doe_dir, tmp_path):
         rid = pg_store.put(jane_doe)
-        out = pg_store.export_directory(rid, tmp_path / "out")
+        out = pg_store.export_folder(rid, tmp_path / "out").root
         assert _relative_files(jane_doe_dir) == _relative_files(out)
         for rel in _relative_files(jane_doe_dir):
             assert _sha256(jane_doe_dir / rel) == _sha256(out / rel), rel

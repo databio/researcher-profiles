@@ -57,6 +57,27 @@ class TestLookup:
         assert hits[0].display == "Machine Learning"
 
 
+class TestMeshTree:
+    def test_ancestors_carry_the_distance_from_the_nearest_position(self):
+        # Breast Neoplasms sits at C04.588.180 and C17.800.090.500.
+        assert vocab.mesh_ancestors("D001943") == {
+            "D009371": 1,  # Neoplasms by Site
+            "D009369": 2,  # Neoplasms
+            "D001941": 1,  # Breast Diseases
+            "D012871": 2,  # Skin Diseases
+            "D017437": 3,  # Skin and Connective Tissue Diseases
+        }
+        assert vocab.mesh_ancestors("D999999999") == {}
+
+    @pytest.mark.parametrize(
+        ("code", "expected"),
+        [("D014481", True), ("D002947", False), ("D005260", False), ("D999999999", False)],
+        ids=["united-states", "cities-also-a-topic", "female-no-tree-number", "unknown"],
+    )
+    def test_geographic_means_every_position_is_a_place(self, code, expected):
+        assert vocab.mesh_is_geographic(code) is expected
+
+
 _MESH_XML = """<?xml version="1.0"?>
 <DescriptorRecordSet LanguageCode="eng">
 <DescriptorRecord DescriptorClass="1">
@@ -79,7 +100,11 @@ _spec.loader.exec_module(refresh_vocab)
 
 
 class TestRefresh:
-    def test_mesh_refresh_writes_the_release_from_the_file_name(self, tmp_path, capsys):
+    def test_mesh_refresh_writes_the_release_from_the_file_name(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        # The one-descriptor XML has no check tags.
+        monkeypatch.setattr(refresh_vocab, "MESH_CHECK_TAGS", frozenset({"D000001"}))
         src = tmp_path / "desc2031.gz"
         src.write_bytes(gzip.compress(_MESH_XML.encode()))
         out = tmp_path / "out"

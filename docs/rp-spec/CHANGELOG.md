@@ -3,9 +3,20 @@
 ## Unreleased
 
 - `PATCH /profiles/{slug}/metadata` accepts `expertise_narrative`, which replaces `personality/expertise.md` (part `expertise`), so an owner can correct a built narrative like the SOUL.
+- A `contentUrl` MUST be a plain relative path to a file of the profile: no `.`, `..` or empty segment, no leading slash, no scheme, no space at either end of a segment, no `\`, `%`, `?`, `#` or control character, and at most 1024 characters (255 UTF-8 bytes a segment). It already had to be relative; now a file has one spelling, stated as a `pattern` in the profile schema, and a server MUST refuse a write that breaks it. New conformance case `invalid/content-url-not-plain`.
+- A push carries the search index as the files under `embeddings/`. A server MUST NOT store or open a `.cache/embeddings.sqlite` a client sends.
 - `GET /health` is replaced by `GET /livez` and `GET /readyz`; the body no longer shows the store location or a count.
 - `GET /collection.json` MAY link the centroids of its cards (`artifacts`, `backend_spec`, `dim`), served at `GET /collection/embeddings/index.json` and the blob it names. A profile the caller may not see MUST NOT have a row.
 - A server MAY serve `GET /collection/topics.json`, the static site's topics index, over the caller's cards. A profile whose research interests the caller may not read MUST NOT be listed.
+- New optional list `sources/not_interested_papers.jsonld` (role `not_interested_papers`, `private` by default): papers the person marked off-topic. It holds at most 500 entries and drops the oldest when full. A consumer MAY rank similar papers lower; it MUST NOT treat an entry as the person's work, as a declared non-interest, or as a reason to raise a score. The papers are never chunked into the embedding index. A work is never on this list and the seed list at once. Served at `GET /profiles/{slug}/not-interested-papers`, and kept by a `replace` push that omits it.
+- Research interests: an inferred entry MAY carry a weight when it comes from what the person judged (votes on papers), not from what they wrote. Only a declared -1 is a hard exclude; an inferred or imported -1 means rank lower.
+- New optional list `sources/private_documents.jsonld` (role `private_documents`, `private` by default): short summaries of the person's own unpublished documents, such as a draft or a grant application. It holds at most 50, each a title and a summary of 200 to 6000 characters, never the file. A consumer MAY use them for ranking and matching; it MUST NOT list them as works, synthesize from them, or show one below the list's tier. Removing one MUST remove its text from everything derived from it. A `replace` push that omits the file keeps it.
+- New chunk type `private_document`. Like `seed_abstract` it is rank-only: it counts in centroids and is never a passage, a search hit or match evidence, at any tier.
+- A work MAY carry `topics` and `mesh` (its MeSH headings, one per descriptor). A work without headings is unknown, never a mismatch.
+- Interest evidence MAY carry `major_share`: the share of papers on which a MeSH concept is a major topic.
+- The rule against carrying a weight along a vocabulary's hierarchy now covers the MeSH tree. A rolled-up weight counts as inferred.
+- `seed_papers`, `not_interested_papers` and `private_documents` are parts of their own in the per-part access table.
+- Documented the `seed_abstract` chunk type, the `private` default of `interview` and `seed_papers`, and the `seed_papers` class a `replace` push keeps.
 
 ## 0.3.1 - 2026-12-01
 

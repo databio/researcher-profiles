@@ -4,10 +4,7 @@ Both the HTTP archive and the static export build from
 :func:`plan_profile_export`, so they cannot disagree about what a tier may see.
 """
 
-import os
-from collections.abc import Iterator
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from ..privacy import (
     TierExplanation,
@@ -16,16 +13,14 @@ from ..privacy import (
     project_document,
     tier_allows,
 )
-from ..schema import ProfileDocument
+from ..profile.folder import ProfileFolder
+from ..schema import FLAT_INDEX_URL, PROFILE_DOCUMENT, ProfileDocument, ProfilePath
 from ..schema.jsonld import canonical_dumps
-
-PROFILE_DOCUMENT = "profile.jsonld"
 
 #: Directories whose files are parts of one manifest artifact rather than
 #: entries of their own. The flat embedding blob and chunk metadata are named
 #: by ``embeddings/index.json`` (its ``file`` field), so they travel at its tier.
-_EMBEDDING_INDEX = "embeddings/index.json"
-_COMPANION_DIRS: dict[str, str] = {"embeddings/": _EMBEDDING_INDEX}
+_COMPANION_DIRS: dict[str, ProfilePath] = {"embeddings": FLAT_INDEX_URL}
 
 
 @dataclass(frozen=True)
@@ -37,22 +32,11 @@ class ExportPlan:
     #: field out of a document.
     document: bytes
     #: Profile-relative paths that ship, sorted. Directories are implied.
-    files: list[str]
+    files: list[ProfilePath]
     #: Profile-relative paths on disk that do not ship, each with the reason.
-    withheld: dict[str, str] = field(default_factory=dict)
+    withheld: dict[ProfilePath, str] = field(default_factory=dict)
     #: Whether the ``embeddings/index.json`` artifact reaches this viewer.
     embeddings: bool = False
-
-
-def _walk(profile_dir: Path) -> Iterator[str]:
-    """Every regular file under ``profile_dir`` whose path has no dot part."""
-    for dirpath, dirnames, filenames in os.walk(profile_dir):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
-        base = Path(dirpath).relative_to(profile_dir)
-        for name in sorted(filenames):
-            if name.startswith("."):
-                continue
-            yield (base / name).as_posix()
 
 
 def _withheld_reason(entry: TierExplanation) -> str:
@@ -62,7 +46,7 @@ def _withheld_reason(entry: TierExplanation) -> str:
     return f"{entry.effective}: declared {entry.declared}"
 
 
-def plan_profile_export(profile_dir: str | os.PathLike, viewer: ViewerTier) -> ExportPlan:
+def plan_profile_export(folder: ProfileFolder, viewer: ViewerTier) -> ExportPlan:
     """Decide what a viewer entitled to ``viewer`` receives from one profile.
 
     Rules, in order:
@@ -82,24 +66,18 @@ def plan_profile_export(profile_dir: str | os.PathLike, viewer: ViewerTier) -> E
     The whole-profile gate (``privacy.profile_visible``) is the caller's job: it
     decides whether this profile reaches the viewer at all.
     """
-    src = Path(profile_dir).expanduser().resolve()
-    doc_path = src / PROFILE_DOCUMENT
-    if not doc_path.is_file():
-        raise FileNotFoundError(f"not a profile directory (no {PROFILE_DOCUMENT}): {src}")
-    profile = ProfileDocument.model_validate_json(doc_path.read_bytes())
+    raw = folder.read(PROFILE_DOCUMENT)
+    if raw is None:
+        raise FileNotFoundError(f"not a profile directory (no {PROFILE_DOCUMENT}): {folder.root}")
+    profile = ProfileDocument.model_validate_json(raw)
     explain = explain_tiers(profile)
 
-    files: list[str] = []
-    withheld: dict[str, str] = {}
-    for rel in _walk(src):
-        if rel == PROFILE_DOCUMENT:
+    files: list[ProfilePath] = []
+    withheld: dict[ProfilePath, str] = {}
+    for rel in folder.files():
+        if rel == PROFILE_DOCUMENT or any(p.startswith(".") for p in rel.segments):
             continue
-        entry = explain.get(rel)
-        if entry is None:
-            entry = next(
-                (explain.get(owner) for d, owner in _COMPANION_DIRS.items() if rel.startswith(d)),
-                None,
-            )
+        entry = explain.get(rel) or explain.get(_COMPANION_DIRS.get(rel.segments[0]))
         if entry is None:
             withheld[rel] = "not in the manifest"
         elif tier_allows(viewer, entry.effective):
@@ -107,7 +85,7 @@ def plan_profile_export(profile_dir: str | os.PathLike, viewer: ViewerTier) -> E
         else:
             withheld[rel] = _withheld_reason(entry)
 
-    emb = explain.get(_EMBEDDING_INDEX)
+    emb = explain.get(FLAT_INDEX_URL)
     embeddings = emb is not None and tier_allows(viewer, emb.effective)
     projected = project_document(profile, viewer)
     if not embeddings and projected.has_embedding_index:

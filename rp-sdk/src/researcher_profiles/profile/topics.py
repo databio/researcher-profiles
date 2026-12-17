@@ -39,7 +39,7 @@ def _load_all_chunk_vectors(profile) -> tuple[np.ndarray, list[dict]]:
     meta = read_index_meta_path(db_path)
     dim = int(meta.get("embedding_dim", "0") or 0)
     mat, metas = read_chunk_matrix_with_meta(db_path, dim)
-    # Interest seed papers are rank-only: they never become the person's topics.
+    # Rank-only chunks never become the person's topics, which others may read.
     keep = [i for i, m in enumerate(metas) if m["source_type"] not in RANK_ONLY_SOURCE_TYPES]
     if len(keep) == len(metas):
         return mat, metas

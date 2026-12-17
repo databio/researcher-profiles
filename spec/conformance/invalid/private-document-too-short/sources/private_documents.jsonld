@@ -1,0 +1,20 @@
+{
+  "@context": "https://profiles.databio.org/context/v1.jsonld",
+  "@type": "Collection",
+  "conformsTo": "https://profiles.databio.org/context/v1.jsonld",
+  "about": {
+    "@id": "https://orcid.org/0000-0002-1825-0097"
+  },
+  "hasPart": [
+    {
+      "@id": "#private-document/d3f9a1c07b2e",
+      "@type": "DigitalDocument",
+      "name": "Notes on the Analytical Engine, second series (draft)",
+      "abstract": "Draft of a second set of notes on the Analytical Engine.",
+      "added_via": "owner",
+      "dateCreated": "2026-11-02T08:30:00+00:00",
+      "doc_id": "d3f9a1c07b2e",
+      "kind": "manuscript"
+    }
+  ]
+}

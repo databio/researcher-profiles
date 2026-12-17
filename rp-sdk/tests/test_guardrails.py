@@ -30,9 +30,13 @@ from researcher_profiles.schema import (
     GrantRecord,
     GrantsDocument,
     Identifier,
+    NotInterestedPaperRecord,
+    NotInterestedPapersDocument,
     PaperRecord,
     PapersDocument,
     PaperStats,
+    PrivateDocumentRecord,
+    PrivateDocumentsDocument,
     ProfileDocument,
     Proof,
     ResearchInterest,
@@ -71,6 +75,10 @@ GLOBAL_MODELS = [
     GrantsDocument,
     SeedPapersDocument,
     SeedPaperRecord,
+    NotInterestedPapersDocument,
+    NotInterestedPaperRecord,
+    PrivateDocumentsDocument,
+    PrivateDocumentRecord,
     ArtifactRef,
     Proof,
 ]
@@ -820,6 +828,8 @@ class TestStoragePurity:
             "save_grants": lambda: prof.save_grants([]),
             "save_trials": lambda: prof.save_trials([]),
             "save_seed_papers": lambda: prof.save_seed_papers([]),
+            "save_not_interested_papers": lambda: prof.save_not_interested_papers([]),
+            "save_private_documents": lambda: prof.save_private_documents([]),
             "save_clinical_expertise": lambda: prof.save_clinical_expertise("# c\n"),
             "save_citations": lambda: prof.save_citations(None),
             "save_summary": lambda: prof.save_summary("x", "body"),
@@ -841,3 +851,146 @@ class TestStoragePurity:
             calls.clear()
             call()
             assert len(calls) == 1, f"{name} opened {len(calls)} write units, expected exactly 1"
+
+
+_PATH_CALLS = frozenset(
+    """exists extract extractall glob hardlink_to is_dir is_file is_symlink iterdir joinpath lstat
+    mkdir open read_bytes read_text rename resolve rglob rmdir stat symlink_to touch unlink walk
+    write_bytes write_text""".split()
+)
+#: Takes a name it is told, so it is a path call whatever its arguments.
+_ALWAYS = _PATH_CALLS - {"exists", "stat", "open", "extract", "resolve"}
+
+
+def disk_uses(tree: ast.Module):
+    """``(function, line, source)`` of each call or ``/`` join that reaches a disk by path.
+
+    ``exists``, ``stat``, ``open``, ``extract`` and ``resolve`` count when they
+    are called bare: with an argument they are a store's or a folder's own.
+    """
+
+    def visit(node: ast.AST, where: str):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            where = node.name
+        hit = isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            hit = node.func.id == "open"
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            on, attr = ast.unparse(node.func.value), node.func.attr
+            hit = (
+                on in ("os", "os.path", "shutil")
+                or attr in _ALWAYS
+                or (attr in _PATH_CALLS and not node.args and not node.keywords)
+                or (on, attr) == ("tf", "add")
+            )
+        if hit:
+            yield where, node.lineno, ast.unparse(node)
+        for child in ast.iter_child_nodes(node):
+            yield from visit(child, where)
+
+    return visit(tree, "<module>")
+
+
+class TestProfileFilesOnDisk:
+    """A path that came from data reaches the disk only through ``ProfileFolder``."""
+
+    SRC = REPO_ROOT / "src" / "researcher_profiles"
+
+    MODULES = (
+        "api/routers/push.py",
+        "api/routers/read.py",
+        "api/upload.py",
+        "client/_push.py",
+        "client/_registry.py",
+        "client/_storage.py",
+        "profile/storage.py",
+        "publish/_export.py",
+        "schema/manifest.py",
+        "store/**/*.py",
+        "validate.py",
+    )
+
+    #: ``why -> functions``. Each works on a folder that code or the local user
+    #: chose, never on a name read from a profile.
+    ALLOWED = {
+        "finds the profiles root the user configured": {
+            "store/config.py:candidate_roots",
+            "store/config.py:resolve_profiles_root",
+        },
+        "makes, lists, swaps or removes whole profile folders": {
+            "api/routers/push.py:get_profile_archive",
+            "api/upload.py:_keep_omitted",
+            "api/upload.py:staging_folder",
+            "client/_registry.py:_extract_and_swap",
+            "client/_registry.py:list_installed",
+            "client/_registry.py:seek_profile",
+            "store/files.py:__init__",
+            "store/files.py:_folder",
+            "store/files.py:_root_stamp",
+            "store/files.py:create",
+            "store/files.py:create_bundle",
+            "store/files.py:delete",
+            "store/files.py:get",
+            "store/files.py:list_slugs",
+            "store/files.py:path_for",
+            "store/files.py:put_document",
+            "store/files.py:swap_profile_dir",
+            "store/sql/_store.py:refresh_vectors",
+        },
+        "opens the folder the local user named": {
+            "api/upload.py:build_profile_archive",
+            "client/_push.py:push_profile",
+            "profile/storage.py:__init__",
+            "validate.py:validate_artifact",
+        },
+        "the store's own lookup index, or a download in progress": {
+            "client/_registry.py:_download_archive",
+            "client/_registry.py:install_profile",
+            "store/files.py:_rid_map",
+            "store/files.py:write_lookup_index",
+        },
+        "the index this store built, at its one fixed name": {"store/sql/_vectors.py:_from_sqlite"},
+        "a division": {"store/sql/_vectors.py:centroids_matrix"},
+    }
+
+    def test_the_intake_and_storage_modules_do_not_touch_the_disk(self):
+        allowed = set().union(*self.ALLOWED.values())
+        used, offenders = set(), []
+        for pattern in self.MODULES:
+            for py in sorted(self.SRC.glob(pattern)):
+                rel = py.relative_to(self.SRC).as_posix()
+                for function, line, source in disk_uses(_tree(py)):
+                    used.add(f"{rel}:{function}")
+                    if f"{rel}:{function}" not in allowed:
+                        offenders.append(f"{rel}:{line} in {function}: {source}")
+        assert offenders == [], (
+            "these reach the disk by path; use ProfileFolder, or say in ALLOWED why the "
+            "path cannot come from a profile:\n  " + "\n  ".join(offenders)
+        )
+        assert allowed - used == set(), "ALLOWED names functions that no longer need it"
+
+    def test_nothing_joins_a_content_path(self):
+        """Not by ``/``, ``joinpath`` or ``os.path.join``, in any module."""
+
+        def names_one(node: ast.AST) -> bool:
+            return any(
+                (isinstance(n, ast.Name) and n.id in ("content_url", "contentUrl"))
+                or (isinstance(n, ast.Attribute) and n.attr in ("content_url", "segments"))
+                or (isinstance(n, ast.Constant) and n.value == "contentUrl")
+                for n in ast.walk(node)
+            )
+
+        offenders = []
+        for py in sorted(self.SRC.rglob("*.py")):
+            for node in ast.walk(_tree(py)):
+                joined: list[ast.AST] = []
+                if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+                    joined = [node.left, node.right]
+                elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                    on = ast.unparse(node.func.value)
+                    if node.func.attr == "joinpath" or (on, node.func.attr) == ("os.path", "join"):
+                        joined = list(node.args)
+                if any(map(names_one, joined)):
+                    rel = py.relative_to(self.SRC).as_posix()
+                    offenders.append(f"{rel}:{node.lineno} {ast.unparse(node)}")
+        assert offenders == [], f"a contentUrl is not a path to join: {offenders}"

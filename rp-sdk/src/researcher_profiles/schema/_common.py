@@ -97,6 +97,12 @@ ROLE_DEFAULT_VISIBILITY: dict[str, Visibility] = {
     # Interest seed papers: an owner-curated reading list ("papers that define
     # my interests"), private by default. Never authorship, never works.
     "seed_papers": "private",
+    # Not-interested papers: what the person turned down, their negative
+    # counterpart. Private by default, like the seeds.
+    "not_interested_papers": "private",
+    # Private documents: summaries of the person's own unpublished work (a
+    # draft, a grant application, an aims page). Never a work, never shown.
+    "private_documents": "private",
 }
 
 #: No role carries a hard privacy floor: every artifact's tier is the owner's

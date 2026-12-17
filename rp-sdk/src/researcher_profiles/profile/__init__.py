@@ -7,12 +7,13 @@ from ..errors import (
     ProfileWriteError,
     WriteHookError,
 )
-from .researcher_profile import UNSET, ResearcherProfile
+from .researcher_profile import UNSET, ListedPaperChanges, ResearcherProfile
 from .write_unit import WriteContext, WriteHook, WriteUnit
 
 __all__ = [
     "ResearcherProfile",
     "CapabilityUnavailableError",
+    "ListedPaperChanges",
     "ProfileError",
     "ProfileValidationError",
     "ProfileWriteError",

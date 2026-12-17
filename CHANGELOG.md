@@ -11,13 +11,38 @@ and the parts follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### rp-sdk
 
+- Breaking: a manifest `contentUrl` is a `ProfilePath` (`researcher_profiles.schema`), a plain relative path with one spelling. A document that holds any other does not load, and `rp validate` says why. `schemas/profile_jsonld.schema.json` carries the rule as a `pattern`.
+- Breaking: `ProfileFolder` (`researcher_profiles.profile.folder`) is the one class that opens profile files. It follows no link and refuses a file over 64 MiB. It needs Linux or macOS.
+- Breaking renames, no aliases: `ProfileStore.commit_directory` is `commit_folder` and `export_directory` is `export_folder` (both use a `ProfileFolder`), `build_missing_index` is `build_index`, `held_artifacts` is `ArtifactStorage.held` (a custom storage must define it), `api.upload.extract_profile_archive` is `unpack_archive`, and `FlatEmbeddingIndex.load`, `build_viewer_archive` and `plan_profile_export` take the profile folder.
+- Breaking: a server stores and opens no search index from a push. `rp push` sends the flat index under `embeddings/` and leaves `.cache/` here. `python -m researcher_profiles.api` embeds a pushed profile itself after it answers; a host turns that on with `create_app(refresh_vectors_on_push=True)` or schedules the new `store.refresh_vectors`.
+- A manifest entry whose file did not arrive is stored with no content. A push answer counts files the server left out in `dropped`.
+- An uploaded archive must be a gzipped tar of plain files: at most 20,000 entries, 64 MiB a file and 200 MiB unpacked.
+- Fixed: a failed or partial embedding index build is never stored. `IndexReport` gains `total` and `complete`. `refresh_vectors` keeps the profile's old vectors when the build fails, and `commit_folder(build_index=True)` reports `indexed=False` and stores no vectors.
 - Embeddings go through one vendored client (`researcher_profiles/_vendor/embedclient`). `TEIBackend` and `FastEmbedBackend` are thin adapters over it. The default spec is `fastembed:all-MiniLM-L6-v2`; an `st:` spec still reads as the same space but builds the fastembed backend.
 - Removed: `SentenceTransformerBackend`, `OpenAIBackend`, `VoyageBackend`, `TEIServerInfo`, the `[st]`, `[openai]` and `[voyage]` extras, `RESEARCHER_PROFILES_EMBEDDING_DEVICE`, and a `tei` spec's `batch_size`. The `RESEARCHER_PROFILES_EMBEDDING_DENSE_URL`, `_API_KEY` and `_TIMEOUT` variables are renamed `EMBEDDING_URL` (service root) or `EMBEDDING_DENSE_URL` (one model's full base), `EMBEDDING_API_KEY`, `EMBEDDING_TIMEOUT` and `EMBEDDING_QUERY_TIMEOUT`; the old names stop the process at start.
-- An upload to a SQL store (`put`, so `commit_directory` and `import_directory`) now runs the store's write hooks, with kind `import`. A pre-commit hook that raises refuses the upload, and post-commit hooks fire after it.
+- An upload to a SQL store (`put`, so `commit_folder` and `import_directory`) now runs the store's write hooks, with kind `import`. A pre-commit hook that raises refuses the upload, and post-commit hooks fire after it.
 - `create_bundle` takes `papers` and `grants` and saves them in its one write unit.
 - `ArtifactStorage.delete_artifact` deletes one file from a profile. Breaking for a custom `ArtifactStorage` subclass, which must now define it.
 - Fixed: writing an artifact to a SQL store now records its `sha256` and `size_bytes`, so a changed file no longer looks unchanged.
 - New `researcher_profiles.work_keys.work_ids`: a paper record's DOI, OpenAlex id and PMID in one spelling. `add_seed_papers` uses it, so it now also matches on PMID.
+- `topic_score` no longer adds an inferred topic's share of papers, and `topic_matches` no longer lists it. Only an entry with a weight moves a score. The share is already in the embedding centroid, and the feed benchmark ranked better without it (+0.022 recall@200). `INFERRED_TOPIC_FACTOR` is gone. The same holds for `/match`'s topic term, which uses `topic_score`.
+- `topic_score` now counts an inferred or imported weight, at `INFERRED_WEIGHT_FACTOR` (0.5) of a declared one. Only a declared -1 hard-excludes. A `/match` caller who passes such weights will see them count. `topic_matches` returns the matching `ResearchInterest` entries (any positive weight, whatever its method) instead of display names.
+- New not-interested list, `sources/not_interested_papers.jsonld`: papers the person marked off-topic, the negative counterpart of the interest seeds. `private` by default, at most 500 entries (the oldest are dropped), never chunked into the embedding index, and kept by a replace-mode push. New `NotInterestedPaperRecord`, `prof.not_interested_papers`, `prof.add_not_interested_papers`, `prof.remove_not_interested_paper`, the matching `api.service` functions, and `GET|POST /profiles/{slug}/not-interested-papers` with `DELETE .../{entry_id}`.
+- A work is on the seed list or the not-interested list, never both: adding it to one removes it from the other in the same write. `add_seed_papers` now returns a `ListedPaperChanges` (`added`, `skipped`, `moved`, `evicted`) instead of a tuple, and the seed-papers `POST` also answers `was_not_interested`.
+- A push never puts one work on both interest lists. A list the server keeps wins over the archive's: a paper the owner has since turned down leaves the pushed interest papers, and the other way round.
+- `commit_folder` and `merge_into` refuse interest, not-interested and private-document lists that do not load. One interest paper listed twice no longer fails the whole index build.
+- New private documents, `sources/private_documents.jsonld`: short summaries of the person's own unpublished work (a draft, a grant application, an aims page). `private` by default, at most 50, and kept by a replace-mode push. They shape the centroid, one seed vote each, and are never a work, a passage, a search hit, persona context or match evidence. New `PrivateDocumentRecord`, `prof.private_documents`, `prof.save_private_documents`, `prof.add_private_document`, `prof.remove_private_document`, and `list_`, `get_`, `add_` and `remove_private_document(s)` in `api.service`. There are no HTTP routes; a host adds its own.
+- Removing a private document also takes its text out of the profile's local index at once. The temporary copy of a SQL store that the graph reads never holds one. An upload whose private documents break the format is refused.
+- `CENTROID_RULE` is `blend-v2`: private documents count on the seed side, and seeds are counted by type and id. Cached centroids recompute on their next read.
+- `prof.index.search`, `rp search` and `FlatEmbeddingIndex.search_vector` no longer return rank-only chunks (interest seeds, private documents).
+- `SqlProfileStore.refresh_vectors` removes the stored vectors of a profile that has no text left to embed, instead of keeping the old ones.
+- The index file overwrites deleted chunks (`PRAGMA secure_delete`).
+- `PaperRecord.mesh` holds a work's MeSH headings (new `MeshHeading`: `descriptor`, `name`, `major`), and `InterestEvidence.major_share` the share of papers on which a heading is a major topic. `parse_work` fills `mesh` through the new `work_mesh`; an empty list means unknown.
+- New `fetch_work_meta(client, work_ids)`: topics, MeSH, references and authors of known works as `WorkMeta`, one OpenAlex call per 100 ids.
+- New `researcher_profiles.mesh`: `mesh_prevalence` infers MeSH interests from a person's papers (`pubmed-mesh@<year>`), and `mesh_score` and `mesh_matches` compare a work's headings with them. Nothing in the SDK ranks by MeSH yet.
+- `researcher_profiles.vocab` gains `MESH_CHECK_TAGS`, `mesh_tree_numbers`, `mesh_ancestors` and `mesh_is_geographic`.
+- `save_papers` takes `kind`. Pass `"paper_tags"` when only `topics` or `mesh` changed, so a hook that re-embeds on `"papers"` can skip the write.
+- `fetch_new_works` takes `until` (an upper publication-date bound) and `newest_first` (sort every query by publication date, newest first). Unsorted, OpenAlex returns the most-cited works first, so a query that hit its page cap got the same works every time and reached new, uncited ones last.
 - `GET /collection/topics.json` serves the static site's topics index over the caller's cards: each OpenAlex topic among a profile's research interests, with the profiles that claim it. A profile whose interests the caller may not read is in no topic. New `service.collection_topics` and `service.profile_topic_labels`.
 - A push plan names `retagged` manifest entries (ones the server lacks or records differently) and says `changes_nothing` when the server already holds every file and entry the push sends, so a caller can skip an upload after a dry run.
 - Importing `researcher_profiles.api` no longer builds the environment-driven app (or logs its OPEN MODE warning); `uvicorn researcher_profiles.api.app:app` builds it on first access.
@@ -29,8 +54,14 @@ and the parts follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `/match` takes `rids` (at most 500) to rank only those people, and reports `rids_applied`.
 - `/collection.json` links the stored centroids of the caller's cards, as a static `collection.jsonld` does, so the browser's Clusters page works against a server. They are served at `/collection/embeddings/index.json` and `/collection/embeddings/centroids.bin` (SQL store only), with a row only for a profile the caller may see. New `store.centroids.stacked()`: the stacked matrix, read once per write.
 
+### rp-ui-lib
+
+- Regenerated the wire types.
+- `sourceOf` says "from papers" for inferred MeSH interests too.
+
 ### rp-browser
 
+- The validator has an `Artifact Paths` check: every `contentUrl` is a plain relative path.
 - The compliance check reads `/livez` and `/readyz` instead of `/health`.
 - The validator sizes a collection's centroid blob by its index's row count, not the card count, so a collection where some profiles have no centroid passes.
 - The Clusters page draws clusters as soon as a source's centroids arrive, instead of only after you leave the page and come back.

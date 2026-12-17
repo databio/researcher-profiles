@@ -91,11 +91,17 @@ no cross-language equivalent:
 - CLI only: on-disk cross-artifact invariants and per-node papers-graph shape.
   (`invalid/papers-bad-node` exercises this: a bad `ScholarlyArticle` node in
   `sources/papers.jsonld` fails the CLI's `PapersDocument` schema, while the
-  explorer only reachability-checks that file.)
+  explorer only reachability-checks that file. `invalid/seed-without-identity`
+  is the same split for a seed list, and `invalid/private-document-too-short`
+  for the private documents.)
 
 `invalid/dangling-artifact` fails both, for different reasons: the CLI's
 cross-artifact checks flag a `hasPart` entry whose `contentUrl` file is missing,
 and the explorer's reachability check flags the unresolvable URL.
+
+`invalid/content-url-not-plain` fails both for one reason: the `contentUrl`
+pattern in the profile schema. The file its bad entry resolves to exists, so no
+reachability check can catch it.
 
 Cases valid for one validator and invalid for the other are documented in
 `cases.json`, not bugs. The corpus keeps these honest: if a validator's
@@ -111,7 +117,11 @@ case and mutating one thing (dropping `name`, breaking `conformsTo`, removing a
 paper node's `name`, or adding a manifest entry with no file).
 `valid/orcid-login-proof` and `invalid/orcid-login-proof-mismatch` are copies of
 `valid/ada-lovelace` with an `orcid_login` proof added: one that names the rid's
-ORCID iD, and one that names a different ORCID iD.
+ORCID iD, and one that names a different ORCID iD. `valid/interest-signals`,
+`invalid/seed-without-identity`, `valid/private-documents` and
+`invalid/private-document-too-short` are copies too, with the optional private
+lists under `sources/` added. `invalid/content-url-not-plain` is a copy of
+`valid/ada-lovelace` with one manifest entry added by hand.
 
 When adding a case, put the directory under `valid/` or `invalid/` and add an
 entry to `cases.json` with the expected verdict for each validator. Verify the

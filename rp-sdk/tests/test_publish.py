@@ -24,6 +24,7 @@ from researcher_profiles.embeddings import SqliteEmbeddingIndex
 from researcher_profiles.embeddings._sqlite import connect_vec
 from researcher_profiles.embeddings.flat import FlatEmbeddingIndex
 from researcher_profiles.profile import ResearcherProfile
+from researcher_profiles.profile.folder import ProfileFolder
 from researcher_profiles.publish import (
     MARKER,
     PublishError,
@@ -349,8 +350,10 @@ class TestPublishCollection:
     @pytest.mark.parametrize("who", ["public", "limited", "private"])
     def test_viewer_archive_ships_the_same_set_as_the_export(self, audience_root, who):
         pdir = audience_root / "ada"
-        plan = plan_profile_export(pdir, who)
-        with tarfile.open(fileobj=io.BytesIO(build_viewer_archive(pdir, viewer=who))) as tf:
+        plan = plan_profile_export(ProfileFolder(pdir), who)
+        with tarfile.open(
+            fileobj=io.BytesIO(build_viewer_archive(ProfileFolder(pdir), viewer=who))
+        ) as tf:
             members = {m.name for m in tf.getmembers() if m.isfile()}
             document = tf.extractfile("profile.jsonld").read()
         assert members == {"profile.jsonld", *plan.files}
@@ -399,8 +402,8 @@ class TestPublishCollection:
 
     def test_viewer_archive_drops_the_embedding_flag_with_the_embeddings(self, audience_root):
         pdir = _set_part_tier(audience_root / "ada", "embeddings/index.json", "private")
-        public = json.loads(plan_profile_export(pdir, "public").document)
-        private = json.loads(plan_profile_export(pdir, "private").document)
+        public = json.loads(plan_profile_export(ProfileFolder(pdir), "public").document)
+        private = json.loads(plan_profile_export(ProfileFolder(pdir), "private").document)
         assert public.get("hasEmbeddingIndex", False) is False
         assert private["hasEmbeddingIndex"] is True
 
@@ -410,7 +413,7 @@ class TestPublishCollection:
         out = tmp_path / "out"
         publish_collection(audience_root, out)
 
-        shipped = FlatEmbeddingIndex.load(out / "profiles" / "ada" / "embeddings").centroid()
+        shipped = FlatEmbeddingIndex.load(out / "profiles" / "ada").centroid()
         index = json.loads((out / "collection" / "embeddings" / "index.json").read_text())
         assert index["rows"] == ["ada"]
         blob = (out / "collection" / "embeddings" / index["file"]).read_bytes()

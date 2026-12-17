@@ -29,7 +29,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
-from researcher_profiles.vocab import MESH_FILE, MESH_SYSTEM, OPENALEX_FILE, OPENALEX_SYSTEM
+from researcher_profiles.vocab import (
+    MESH_CHECK_TAGS,
+    MESH_FILE,
+    MESH_SYSTEM,
+    OPENALEX_FILE,
+    OPENALEX_SYSTEM,
+)
 
 if TYPE_CHECKING:
     from researcher_profiles.openalex_client import OpenAlexClient
@@ -176,8 +182,13 @@ def refresh(
         before = _ids(path, "descriptors")
         descriptors = mesh_descriptors_from_xml(Path(mesh_xml))
         rel = mesh_release_from_name(Path(mesh_xml))
-        write_mesh(descriptors, rel, out)
         after = {d["id"] for d in descriptors}
+        if gone := sorted(MESH_CHECK_TAGS - after):
+            raise ValueError(
+                f"MeSH {rel} has no descriptor for {', '.join(gone)}; "
+                "update MESH_CHECK_TAGS in researcher_profiles.vocab first"
+            )
+        write_mesh(descriptors, rel, out)
         lines.append(
             f"mesh {rel}: {len(after)} descriptors, "
             f"{len(after - before)} added, {len(before - after)} removed -> {path}"

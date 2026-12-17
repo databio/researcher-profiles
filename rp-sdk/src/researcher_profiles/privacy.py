@@ -59,6 +59,7 @@ CHUNK_SOURCE_TYPE_ROLE: dict[str, str] = {
     # Interest seed papers: a private seed list never ships chunk vectors
     # whose source_id would reveal which papers the person follows.
     "seed_abstract": "seed_papers",
+    "private_document": "private_documents",
 }
 
 #: Directory prefixes (relative to the profile content root) that no export
@@ -335,6 +336,7 @@ _CHUNK_SOURCE_ARTIFACT: dict[str, tuple[str, str]] = {
     "cv": ("sources/cv.md", "cv"),
     "grant": ("sources/grants.jsonld", "grants"),
     "seed_abstract": ("sources/seed_papers.jsonld", "seed_papers"),
+    "private_document": ("sources/private_documents.jsonld", "private_documents"),
 }
 
 

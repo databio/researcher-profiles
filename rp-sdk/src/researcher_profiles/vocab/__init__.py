@@ -38,7 +38,30 @@ MESH_SYSTEM = "http://id.nlm.nih.gov/mesh"
 OPENALEX_FILE = "openalex_topics.json.gz"
 MESH_FILE = "mesh_descriptors.json.gz"
 
+#: MeSH check tags and age groups: what an indexer ticks about the subjects of
+#: almost every biomedical paper. They say nothing about a person's interests.
+MESH_CHECK_TAGS: frozenset[str] = frozenset(
+    {
+        "D005260",  # Female
+        "D008297",  # Male
+        "D006801",  # Humans
+        "D000818",  # Animals
+        "D011247",  # Pregnancy
+        "D007231",  # Infant, Newborn
+        "D007223",  # Infant
+        "D002675",  # Child, Preschool
+        "D002648",  # Child
+        "D000293",  # Adolescent
+        "D055815",  # Young Adult
+        "D000328",  # Adult
+        "D008875",  # Middle Aged
+        "D000368",  # Aged
+        "D000369",  # Aged, 80 and over
+    }
+)
+
 __all__ = [
+    "MESH_CHECK_TAGS",
     "MESH_FILE",
     "MESH_RELEASE",
     "MESH_SYSTEM",
@@ -49,6 +72,9 @@ __all__ = [
     "load_mesh",
     "load_openalex_topics",
     "lookup",
+    "mesh_ancestors",
+    "mesh_is_geographic",
+    "mesh_tree_numbers",
     "search",
 ]
 
@@ -163,6 +189,46 @@ def search(system: str, query: str, limit: int = 20) -> list[InterestConcept]:
         )
         for _, _, code in ranked[:limit]
     ]
+
+
+@lru_cache(maxsize=1)
+def _mesh_trees() -> dict[str, list[str]]:
+    """descriptor id -> its tree numbers (none for Female and Male)."""
+    return {d["id"]: d["tree_numbers"] for d in load_mesh()["descriptors"]}
+
+
+@lru_cache(maxsize=1)
+def _mesh_by_tree_number() -> dict[str, str]:
+    """tree number -> the descriptor id at that position."""
+    return {tree: code for code, trees in _mesh_trees().items() for tree in trees}
+
+
+def mesh_tree_numbers(code: str) -> list[str]:
+    """Every position of a descriptor in the MeSH tree; empty when unknown."""
+    return list(_mesh_trees().get(_normalize_code(MESH_SYSTEM, code), []))
+
+
+@lru_cache(maxsize=None)
+def mesh_ancestors(code: str) -> dict[str, int]:
+    """Every descriptor above ``code``, mapped to the fewest levels up (1 = parent).
+
+    A descriptor can sit in several places in the tree; all of them count.
+    Empty when the code is unknown. The answer is cached: do not modify it.
+    """
+    out: dict[str, int] = {}
+    for tree in mesh_tree_numbers(code):
+        parts = tree.split(".")
+        for up in range(1, len(parts)):
+            above = _mesh_by_tree_number().get(".".join(parts[:-up]))
+            if above is not None:
+                out[above] = min(up, out.get(above, up))
+    return out
+
+
+def mesh_is_geographic(code: str) -> bool:
+    """Whether a descriptor is only a place (every tree number is under ``Z``)."""
+    trees = mesh_tree_numbers(code)
+    return bool(trees) and all(tree.startswith("Z") for tree in trees)
 
 
 def __getattr__(name: str) -> str:

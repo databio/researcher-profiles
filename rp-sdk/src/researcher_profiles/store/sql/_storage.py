@@ -9,7 +9,7 @@ from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, Optional
 
 from pydantic import ValidationError
-from sqlalchemy import bindparam
+from sqlalchemy import bindparam, func, or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import Session, select
 
@@ -19,12 +19,19 @@ from ...profile import ResearcherProfile
 from ...profile.storage import ArtifactStorage, LazySummaries, NoLocalIndex
 from ...profile.write_unit import WriteContext
 from ...schema import (
+    CITATIONS_URL,
+    EXPERTISE_URL,
+    GRANTS_URL,
+    PAPERS_URL,
+    SOUL_URL,
+    SUMMARY_SUFFIX,
     ArtifactRef,
     GrantRecord,
     GrantsDocument,
     PaperRecord,
     PapersDocument,
     ProfileDocument,
+    ProfilePath,
 )
 from ...schema.jsonld import canonicalize
 from ..db import (
@@ -38,13 +45,7 @@ from ..db import (
     new_content_token,
 )
 from ._shared import (
-    CITATIONS_URL,
-    EXPERTISE_URL,
-    GRANTS_URL,
-    PAPERS_URL,
-    SOUL_URL,
     SUMMARY_ROLES,
-    SUMMARY_SUFFIX,
     _summary_id,
     artifact_rows,
     delete_rows,
@@ -320,12 +321,41 @@ class SqlArtifactStorage(ArtifactStorage):
     # Free-form artifacts
     # ------------------------------------------------------------------
 
-    def _artifact_row(self, s: Session, content_url: str) -> Optional[ArtifactRow]:
+    def _artifact_row(self, s: Session, content_url: ProfilePath) -> Optional[ArtifactRow]:
         return s.exec(
             _ARTIFACT_ROW, params={"profile_id": self._profile_id, "content_url": content_url}
         ).first()
 
-    def artifact_text(self, content_url: str) -> Optional[str]:
+    def held(self) -> Mapping[ProfilePath, Optional[int]]:
+        """One ``SELECT`` over the ``rp_artifacts`` rows that hold a body.
+
+        A rendered collection always has one (it is regenerated on the way
+        out); any other row needs a ``text`` or ``data`` body. The size is the
+        row's ``size_bytes``, else the stored body's length.
+        """
+        with self._read() as s:
+            rows = s.exec(
+                select(
+                    ArtifactRow.content_url,
+                    ArtifactRow.size_bytes,
+                    func.length(ArtifactRow.text),
+                    func.length(ArtifactRow.data),
+                )
+                .where(ArtifactRow.profile_id == self._profile_id)
+                .where(
+                    or_(
+                        ArtifactRow.rendered == True,  # noqa: E712 - SQL expression
+                        ArtifactRow.text.is_not(None),
+                        ArtifactRow.data.is_not(None),
+                    )
+                )
+            ).all()
+        return {
+            ProfilePath(url): size if size is not None else (n_text or n_data)
+            for url, size, n_text, n_data in rows
+        }
+
+    def artifact_text(self, content_url: ProfilePath) -> Optional[str]:
         """One artifact's stored text body, or ``None``.
 
         A ``rendered`` collection has no stored body; it is regenerated from
@@ -342,7 +372,7 @@ class SqlArtifactStorage(ArtifactStorage):
             return render_collection(s, self._profile_id, row)
         return row.text
 
-    def artifact_bytes(self, content_url: str) -> Optional[bytes]:
+    def artifact_bytes(self, content_url: ProfilePath) -> Optional[bytes]:
         with self._read() as s:
             row = self._artifact_row(s, content_url)
             if row is None:
@@ -354,7 +384,7 @@ class SqlArtifactStorage(ArtifactStorage):
                 return row.text.encode("utf-8")
             return bytes(row.data) if row.data is not None else None
 
-    def collection_envelope(self, content_url: str) -> dict:
+    def collection_envelope(self, content_url: ProfilePath) -> dict:
         """A collection node minus ``hasPart``, so a re-render is faithful."""
         with self._read() as s:
             row = self._artifact_row(s, content_url)
@@ -362,7 +392,7 @@ class SqlArtifactStorage(ArtifactStorage):
                 return {k: v for k, v in dict(row.envelope).items() if k != "hasPart"}
         return self._empty_envelope(content_url)
 
-    def _empty_envelope(self, content_url: str) -> dict:
+    def _empty_envelope(self, content_url: ProfilePath) -> dict:
         about = None
         try:
             about = self.load_document().id_
@@ -377,7 +407,7 @@ class SqlArtifactStorage(ArtifactStorage):
 
     def write_artifact(
         self,
-        content_url: str,
+        content_url: ProfilePath,
         text: Optional[str],
         *,
         role: str,
@@ -422,7 +452,7 @@ class SqlArtifactStorage(ArtifactStorage):
         rows = [r for r in artifact_rows(s, self._profile_id) if r.manifest_slot == manifest_slot]
         return (max((r.ordinal for r in rows), default=-1)) + 1
 
-    def delete_artifact(self, content_url: str) -> None:
+    def delete_artifact(self, content_url: ProfilePath) -> None:
         """Delete one artifact row (and so its manifest entry); absent is fine."""
         s = self._require_session(content_url)
         row = self._artifact_row(s, content_url)
@@ -516,7 +546,9 @@ class SqlArtifactStorage(ArtifactStorage):
         self._ensure_rendered_row(s, GRANTS_URL, name="Grants", role="grants")
         s.flush()
 
-    def _ensure_rendered_row(self, s: Session, content_url: str, *, name: str, role: str) -> None:
+    def _ensure_rendered_row(
+        self, s: Session, content_url: ProfilePath, *, name: str, role: str
+    ) -> None:
         """A collection always keeps its manifest row, envelope and all."""
         row = self._artifact_row(s, content_url)
         if row is not None:
@@ -591,17 +623,13 @@ class SqlArtifactStorage(ArtifactStorage):
                 sid = _summary_id(row)
                 if sid:
                     chosen[sid] = row
-        keys = {sid: row.content_url for sid, row in chosen.items()}
+        keys = {sid: ProfilePath(row.content_url) for sid, row in chosen.items()}
         bodies = {sid: row.text or "" for sid, row in chosen.items() if not row.rendered}
         return LazySummaries(keys, lambda k: self.artifact_text(keys[k]) or "", bodies)
 
-    @staticmethod
-    def _summary_url(paper_id: str) -> str:
-        return f"sources/summaries/{paper_id}{SUMMARY_SUFFIX}"
-
     def save_summary(self, paper_id: str, text: str) -> None:
         self.write_artifact(
-            self._summary_url(paper_id),
+            self._summary_path(paper_id),
             text,
             role="paper_summary",
             name=f"Summary: {paper_id}",
@@ -610,7 +638,7 @@ class SqlArtifactStorage(ArtifactStorage):
         )
 
     def delete_summary(self, paper_id: str) -> None:
-        self.delete_artifact(self._summary_url(paper_id))
+        self.delete_artifact(self._summary_path(paper_id))
 
     # --- build state ---------------------------------------------------------
 
@@ -770,7 +798,7 @@ class SqlArtifactStorage(ArtifactStorage):
 
     #: What every directory-needing capability says on this backend.
     EXPORT_REMEDY = (
-        "export this profile with SqlProfileStore.export_directory (or "
+        "export this profile with SqlProfileStore.export_folder (or "
         "`rp db pull`) and load the result with ResearcherProfile.from_files"
     )
 

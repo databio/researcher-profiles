@@ -9,20 +9,31 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
-from pydantic import ValidationError
-from sqlalchemy import and_, bindparam, func, or_
+from sqlalchemy import bindparam, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import QueryableAttribute
 from sqlmodel import Session, select
 
 from ...build_state import BuildState
-from ...errors import ProfileError, ProfileWriteError
+from ...errors import ProfileWriteError
 from ...profile import ResearcherProfile
+from ...profile.folder import ProfileFolder
 from ...profile.storage import ArtifactStorage
-from ...schema import ArtifactRef, GrantRecord, PaperRecord, ProfileDocument
+from ...schema import (
+    FLAT_INDEX_URL,
+    PROFILE_DOCUMENT,
+    SQLITE_INDEX_URL,
+    ArtifactRef,
+    GrantRecord,
+    PaperRecord,
+    ProfileDocument,
+    ProfilePath,
+)
 from ...schema.jsonld import canonical_dumps
-from ...utils.paths import cache_dir
+from ...schema.manifest import flat_index_paths
+from ...utils.paths import CACHE_DIRNAME
 from .._analytics import _AnalyticsAccessors
+from .._index import build_search_index
 from ..config import redact_database_url
 from ..db import (
     ArtifactRow,
@@ -46,7 +57,7 @@ from ..protocol import (
     ProfileNotFoundError,
     ProfileRef,
     RetiredRidError,
-    UploadError,
+    load_staged,
 )
 from . import _vectors
 from ._shared import (
@@ -83,30 +94,6 @@ _PROFILE_BY_RID = select(ProfileRow).where(ProfileRow.rid == bindparam("rid"))
 _PROFILE_ID_BY_RID = select(ProfileRow.profile_id).where(ProfileRow.rid == bindparam("rid"))
 
 #: ``(by profile_id, by slug, by rid)`` SELECTs per column list (:func:`_resolve_statements`).
-#: :meth:`SqlProfileStore.held_artifacts`: the artifact rows that hold a body
-#: (a rendered collection, or a ``text`` or ``data`` body) and their sizes.
-_HELD_COLUMNS = (
-    ArtifactRow.content_url,
-    ArtifactRow.size_bytes,
-    func.length(ArtifactRow.text),
-    func.length(ArtifactRow.data),
-)
-_HOLDS_BODY = or_(
-    ArtifactRow.rendered == True,  # noqa: E712 - SQL expression
-    ArtifactRow.text.is_not(None),
-    ArtifactRow.data.is_not(None),
-)
-_HELD_ARTIFACTS = (
-    select(*_HELD_COLUMNS)
-    .where(ArtifactRow.profile_id == bindparam("profile_id"))
-    .where(_HOLDS_BODY)
-)
-_HELD_ARTIFACTS_OF_RECORD = (
-    select(ProfileRow.profile_id, *_HELD_COLUMNS)
-    .outerjoin(ArtifactRow, and_(ArtifactRow.profile_id == ProfileRow.profile_id, _HOLDS_BODY))
-    .where(ProfileRow.profile_id == bindparam("profile_id"))
-)
-
 _RESOLVE_STATEMENTS: dict[tuple[int, ...], tuple[Any, Any, Any]] = {}
 
 
@@ -688,7 +675,7 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         ``ProfileWriteError`` when a live slug's rid differs, or when a store
         that holds one record per person already holds one about the rid.
         That covers
-        :meth:`commit_directory` and :meth:`import_directory`.
+        :meth:`commit_folder` and :meth:`import_directory`.
         """
         handle = slug or profile.slug
         with self.session() as s:
@@ -783,6 +770,9 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
             for ordinal, topic in enumerate(meta.expertise)
         ]
 
+        # A body is looked up, never fetched: an entry the source holds no file
+        # for is written with none. A cache is not content.
+        held = {p for p in profile.storage.held() if p.segments[0] != CACHE_DIRNAME}
         seen: set[str] = set()
         for slot, part, ordinal in parts:
             if part.content_url in seen:
@@ -790,7 +780,13 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
             seen.add(part.content_url)
             children.append(
                 self._artifact_row(
-                    profile_id, part, slot, ordinal, profile.storage, include_binary=include_binary
+                    profile_id,
+                    part,
+                    slot,
+                    ordinal,
+                    profile.storage,
+                    held=part.content_url in held,
+                    include_binary=include_binary,
                 )
             )
 
@@ -820,50 +816,53 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         """Sugar for ``put(ResearcherProfile.from_files(path))``. Returns the ``profile_id``."""
         return self.put(ResearcherProfile.from_files(path), include_binary=include_binary)
 
-    def commit_directory(
-        self, slug: str, staging: Path, *, build_missing_index: bool = False
+    @staticmethod
+    def _load_staged(folder: ProfileFolder, *, build_index: bool) -> ResearcherProfile:
+        """A staged folder as a profile, with an index of this store's making or none."""
+        folder.delete(SQLITE_INDEX_URL)
+        staged = load_staged(folder)
+        if build_index:
+            build_search_index(folder, reuse_flat=True)
+        return staged
+
+    def commit_folder(
+        self, slug: str, folder: ProfileFolder, *, build_index: bool = False
     ) -> IngestResult:
-        """Make a fully-staged profile directory live in this store.
+        """Make a fully-staged profile folder live in this store.
 
         One transaction, so a new record and its child rows commit together or
         not at all. A live ``slug`` is a replace, and so is a former slug about
         the same rid (see :meth:`put`); the result names the live slug.
 
-        A staged ``.cache/embeddings.sqlite`` is shredded into vector rows and
-        reported as ``indexed=True``. Ingest is the only moment a vector can
-        enter this store, so ``build_missing_index`` builds one first
-        (best-effort; failure leaves the profile committed but unindexed).
+        The vectors become rows here, from the index ``build_index`` makes or
+        else from the folder's flat form. :meth:`refresh_vectors` redoes them
+        later.
         """
-        try:
-            staged = ResearcherProfile.from_files(staging)
-            name = staged.metadata.name
-            level = str(staged.level)
-        except (OSError, ValueError, ProfileError, ValidationError) as e:
-            raise UploadError(f"staged profile failed to load: {e}") from e
-        indexed = (cache_dir(staging) / "embeddings.sqlite").is_file()
-        if not indexed and build_missing_index:
-            indexed = self._try_build_index(Path(staging))
-            if indexed:
-                staged = ResearcherProfile.from_files(staging)
+        staged = self._load_staged(folder, build_index=build_index)
         profile_id = self.put(staged, slug=slug, include_binary=True)
-        return IngestResult(
-            slug=self.resolve_slug(profile_id),
-            rid=staged.metadata.rid,
-            name=name,
-            level=level,
-            indexed=indexed,
-            profile_id=profile_id,
-        )
+        return self._ingest_result(profile_id, staged)
+
+    def _ingest_result(self, profile_id: int, staged: ResearcherProfile) -> IngestResult:
+        with self.session() as s:
+            row = self._require_row(s, profile_id)
+            return IngestResult(
+                slug=row.slug,
+                rid=row.rid,
+                name=staged.metadata.name,
+                level=str(staged.level),
+                indexed=_vectors.centroid(s, profile_id) is not None,
+                profile_id=profile_id,
+            )
 
     def merge_into(
         self,
         retired_ref: Ref,
-        staging: Path,
+        folder: ProfileFolder,
         *,
         survivor_ref: Optional[Ref],
         survivor_rid: str,
         survivor_slug: str,
-        build_missing_index: bool = True,
+        build_index: bool = True,
     ) -> IngestResult:
         """Retire one record into another, in ONE write unit.
 
@@ -876,7 +875,7 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         convert keeps the rid, or the staged rid is not ``survivor_rid``; :class:`RetiredRidError` when
         ``survivor_rid`` was itself retired or ``survivor_slug`` redirects to
         another record; :class:`ProfileNotFoundError` when a ref names no live
-        record; :class:`UploadError` when the staged directory does not load.
+        record; :class:`UploadError` when the staged folder does not load.
         """
         with self.session() as s:
             retired = self._row_for(s, retired_ref)
@@ -920,22 +919,12 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
                 raise ProfileWriteError(
                     self.url, f"slug {survivor_slug!r} names another profile in this store"
                 )
-        try:
-            staged = ResearcherProfile.from_files(staging)
-            name = staged.metadata.name
-            level = str(staged.level)
-        except (OSError, ValueError, ProfileError, ValidationError) as e:
-            raise UploadError(f"staged profile failed to load: {e}") from e
+        staged = self._load_staged(folder, build_index=build_index)
         if staged.metadata.rid != survivor_rid:
             raise ProfileWriteError(
                 self.url,
                 f"staged rid {staged.metadata.rid!r} is not the survivor rid {survivor_rid!r}",
             )
-        indexed = (cache_dir(staging) / "embeddings.sqlite").is_file()
-        if not indexed and build_missing_index:
-            indexed = self._try_build_index(Path(staging))
-            if indexed:
-                staged = ResearcherProfile.from_files(staging)
 
         target_pid = survivor_pid if survivor_pid is not None else retired_pid
         storage = SqlArtifactStorage(self, target_pid, slug=survivor_slug, rid=survivor_rid)
@@ -961,14 +950,7 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         finally:
             storage.context_extra = {}
         self._bump_generation()
-        return IngestResult(
-            slug=survivor_slug,
-            rid=survivor_rid,
-            name=name,
-            level=level,
-            indexed=indexed,
-            profile_id=target_pid,
-        )
+        return self._ingest_result(target_pid, staged)
 
     def _merge_unit(
         self,
@@ -1065,50 +1047,46 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
             storage.refresh_derived(ctx)
             prof._run_pre_commit_hooks(ctx)
 
-    @staticmethod
-    def _try_build_index(staging: Path) -> bool:
-        """Build the staged directory's index, best-effort."""
-        try:
-            from ...embeddings import build_index
-
-            build_index(staging)
-        # Boundary: anything the embedding stack raises leaves the profile
-        # committed but unindexed.
-        except Exception:
-            logger.warning("post-ingest index build failed for %s", staging, exc_info=True)
-        return (cache_dir(staging) / "embeddings.sqlite").is_file()
-
     def refresh_vectors(self, ref: Ref) -> bool:
-        """Rebuild one profile's vector rows from its current papers.
+        """Rebuild one profile's vector rows from its current text.
 
         Exports the stored profile to a temp directory, builds the embedding
-        index there, shreds the result back into ``rp_chunk_vectors`` /
-        ``rp_profile_vectors``, and cleans up. Best-effort: returns ``True``
-        on success, ``False`` when the embedding stack is unavailable or the
-        build fails for any reason. Never raises.
+        index there from nothing (the stored vectors may be older than the
+        text, so none is reused), shreds the result back into ``rp_chunk_vectors`` /
+        ``rp_profile_vectors``, and cleans up. A profile with no text left to
+        embed (its last private document was removed, say) loses its rows: they
+        describe text it no longer holds. Best-effort: returns ``True`` when the
+        rows changed, ``False`` when there was nothing to embed or drop, the
+        embedding stack is unavailable, or the build fails for any reason.
+        Never raises.
         """
         import shutil
         import tempfile
 
         tmp = None
         try:
+            from ...embeddings.chunking import enumerate_source_chunks
+
             profile_id = self.profile_id_for(ref)
             tmp = Path(tempfile.mkdtemp(prefix="rp_refresh_"))
-            staging = self.export_directory(profile_id, tmp / "profile")
-            if not self._try_build_index(staging):
-                return False
-            staged = ResearcherProfile.from_files(staging)
-            new_rows = _vectors.shred_profile(profile_id, staged)
-            if not new_rows:
-                return False
+            folder = self.export_folder(profile_id, tmp / "profile")
+            staged = ResearcherProfile.from_files(folder.root)
+            new_rows: list = []
+            if enumerate_source_chunks(staged):
+                if not build_search_index(folder):
+                    return False
+                new_rows = _vectors.shred_profile(profile_id, staged)
+                if not new_rows:
+                    return False
             with self.session() as s:
-                for old in s.exec(
-                    select(ChunkVectorRow).where(ChunkVectorRow.profile_id == profile_id)
-                ).all():
-                    s.delete(old)
-                for old in s.exec(
-                    select(ProfileVectorRow).where(ProfileVectorRow.profile_id == profile_id)
-                ).all():
+                old_rows = [
+                    old
+                    for model in (ChunkVectorRow, ProfileVectorRow)
+                    for old in s.exec(select(model).where(model.profile_id == profile_id)).all()
+                ]
+                if not old_rows and not new_rows:
+                    return False
+                for old in old_rows:
                     s.delete(old)
                 s.flush()
                 for row in new_rows:
@@ -1198,7 +1176,7 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
                         self.url, f"artifact {content_url!r} is not in manifest"
                     )
                 prof.storage.write_artifact(
-                    content_url,
+                    part.content_url,
                     text,
                     role=part.role or "artifact",
                     name=part.name or content_url,
@@ -1258,8 +1236,7 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
     @staticmethod
     def _warn_unlisted(profile: ResearcherProfile, recorded_urls: set[str]) -> None:
         """Log the files the source directory holds that the manifest omits."""
-        root = getattr(profile.storage, "_root", None)
-        if root is None:
+        if profile.directory is None:
             return
         try:
             parts, subjects = profile.storage.build_manifest()
@@ -1273,7 +1250,7 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
                 "not be persisted: %s",
                 profile.slug,
                 len(unlisted),
-                root,
+                profile.directory,
                 unlisted[:5],
             )
 
@@ -1283,14 +1260,15 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         part: ArtifactRef,
         slot: str,
         ordinal: int,
-        bodies: "ArtifactStorage",
+        bodies: ArtifactStorage,
         *,
+        held: bool,
         include_binary: bool,
     ) -> ArtifactRow:
-        """One ``rp_artifacts`` row, with its body read off the source backend.
+        """One ``rp_artifacts`` row, with its body read off ``bodies``.
 
-        ``bodies`` is the source profile's own storage. An absent body keeps
-        the manifest row and loses only its bytes.
+        ``bodies`` is the source profile's own storage. An entry it does not
+        hold (``held``) keeps its manifest row and has no body.
         """
         if part.content_url in RENDERED_URLS:
             return ArtifactRow.from_part(
@@ -1307,9 +1285,9 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
                 part,
                 manifest_slot=slot,
                 ordinal=ordinal,
-                text=bodies.artifact_text(part.content_url),
+                text=bodies.artifact_text(part.content_url) if held else None,
             )
-        data = bodies.artifact_bytes(part.content_url) if include_binary else None
+        data = bodies.artifact_bytes(part.content_url) if held and include_binary else None
         return ArtifactRow.from_part(
             profile_id, part, manifest_slot=slot, ordinal=ordinal, data=data
         )
@@ -1443,8 +1421,10 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
 
     # --- export --------------------------------------------------------------
 
-    def export_directory(self, ref: Ref, dest: str | Path, *, with_build: bool = False) -> Path:
-        """Materialize a stored profile as a directory. Returns the directory.
+    def export_folder(
+        self, ref: Ref, dest: str | Path, *, with_build: bool = False
+    ) -> ProfileFolder:
+        """Write a stored profile into the directory ``dest`` and return it as a folder.
 
         ``profile.jsonld`` is ``canonical_dumps(document)``; every artifact body
         is written to its own ``contentUrl``; the works and grants collections
@@ -1453,46 +1433,34 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         ``@context``) survives the round trip.
 
         Vectors are written as the published flat form, regenerated from the
-        rows (see :meth:`_write_flat_export`). No ``.cache/embeddings.sqlite``
-        is reconstituted.
+        rows (see :meth:`_write_flat_export`). Nothing under ``.cache/`` is
+        written.
 
         Build state is written only when ``with_build=True``, into the build
         root beside the directory, never inside it.
         """
-        out = Path(dest).expanduser()
-        out.mkdir(parents=True, exist_ok=True)
-
+        out = ProfileFolder(Path(dest).expanduser(), create=True)
         with self.session() as s:
             row = self._require_row(s, ref)
             profile_id = int(row.profile_id)
-            # ``newline=""`` throughout, so ``\n`` is never translated and the
-            # export stays verbatim on every platform.
-            (out / "profile.jsonld").write_text(
-                canonical_dumps(row.document or {}), encoding="utf-8", newline=""
-            )
-
+            out.write(PROFILE_DOCUMENT, canonical_dumps(row.document or {}).encode("utf-8"))
             for art in artifact_rows(s, profile_id):
-                target = out / art.content_url
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if art.rendered:
-                    body = render_collection(s, profile_id, art)
-                    if body is not None:
-                        target.write_text(body, encoding="utf-8", newline="")
-                elif art.text is not None:
-                    target.write_text(art.text, encoding="utf-8", newline="")
-                elif art.data is not None:
-                    target.write_bytes(art.data)
+                path = ProfilePath(art.content_url)
+                text = render_collection(s, profile_id, art) if art.rendered else art.text
+                body = art.data if text is None else text.encode("utf-8")
+                if body is not None and path.segments[0] != CACHE_DIRNAME:
+                    out.write(path, body)
 
             self._write_flat_export(s, profile_id, out)
 
             if with_build:
                 state_row = s.get(BuildStateRow, profile_id)
                 if state_row is not None:
-                    BuildState.model_validate(state_row.state or {}).save(out)
+                    BuildState.model_validate(state_row.state or {}).save(out.root)
         return out
 
     @staticmethod
-    def _write_flat_export(s: Session, profile_id: int, out: Path) -> None:
+    def _write_flat_export(s: Session, profile_id: int, out: ProfileFolder) -> None:
         """Write ``embeddings/`` from the vector rows. No-op without any.
 
         The rows are the authority, not the ``embeddings/index.json`` artifact
@@ -1503,12 +1471,10 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         if payload is None:
             return
         index_json, blob, chunks_json = payload
-        name = str(json.loads(index_json)["file"])
-        d = out / "embeddings"
-        d.mkdir(parents=True, exist_ok=True)
-        (d / "index.json").write_bytes(index_json)
-        (d / name).write_bytes(blob)
-        (d / f"{Path(name).stem}.chunks.json").write_bytes(chunks_json)
+        blob_path, chunks_path = flat_index_paths(json.loads(index_json))
+        out.write(FLAT_INDEX_URL, index_json)
+        out.write(blob_path, blob)
+        out.write(chunks_path, chunks_json)
 
     # --- bytes ----------------------------------------------------------------
 
@@ -1524,34 +1490,9 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
             row = self._require_row(s, ref)
             return canonical_dumps(row.document or {}).encode("utf-8")
 
-    def held_artifacts(self, ref: Ref) -> dict[str, int | None]:
-        """One ``SELECT`` over the ``rp_artifacts`` rows that hold a body (two for a slug).
-
-        A rendered collection always has one (it is regenerated on the way
-        out); any other row needs a ``text`` or ``data`` body. The size is the
-        row's ``size_bytes``, else the stored body's length.
-        """
-        profile_id = _as_profile_id(ref)
-        with self.session() as s:
-            if profile_id is None:
-                profile_id = int(self._require_key(s, ref).profile_id)
-                rows = s.exec(_HELD_ARTIFACTS, params={"profile_id": profile_id}).all()
-            else:
-                # A record key needs no lookup. The join to the profile row
-                # still tells a missing record (no row) from an empty one.
-                found = s.exec(_HELD_ARTIFACTS_OF_RECORD, params={"profile_id": profile_id}).all()
-                if not found:
-                    raise self._not_found(ref)
-                rows = [r[1:] for r in found if r[1] is not None]
-        return {
-            url: size if size is not None else (n_text or n_data)
-            for url, size, n_text, n_data in rows
-        }
-
-    def artifact_bytes(self, ref: Ref, content_url: str) -> bytes:
+    def artifact_bytes(self, ref: Ref, content_url: ProfilePath) -> bytes:
         """One manifest artifact's bytes.
 
-        No traversal check is needed: ``content_url`` is a row key, not a path.
         A ``rendered`` collection is regenerated from the tables.
         """
         with self.session() as s:

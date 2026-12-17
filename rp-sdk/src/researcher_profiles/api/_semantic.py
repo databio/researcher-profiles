@@ -327,7 +327,7 @@ def semantic_hits(
     ``source_id`` is given), then filtered by the caller's tier per chunk
     (``chunk_source_tiers``). ``hits`` are ``FlatHit``s carrying no text;
     ``note`` is set on every fallback and the hits are then ``[]``. Rank-only
-    source types (interest seed papers) are never returned. When no
+    source types (interest seeds, private documents) are never returned. When no
     note is returned, semantic search ran (even if nothing matched).
     """
     import numpy as np
@@ -342,8 +342,8 @@ def semantic_hits(
         return [], note
     if not same_space(name, index.backend_spec) or vec.shape[0] != index.dim:
         return [], NOTE_MISMATCH
-    # Rank-only chunks (interest seed papers) shape the centroid but are never
-    # a hit: they are not the researcher's own text.
+    # Rank-only chunks (interest seeds, private documents) shape the centroid
+    # but are never a hit.
     wanted = set(source_types) - RANK_ONLY_SOURCE_TYPES
     rows = [
         i

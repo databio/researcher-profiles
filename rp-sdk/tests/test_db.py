@@ -16,6 +16,7 @@ from researcher_profiles.build_state import BUILD_STATE_PAPER_FIELDS
 from researcher_profiles.errors import ProfileWriteError
 from researcher_profiles.privacy import effective_tiers
 from researcher_profiles.profile import edit
+from researcher_profiles.profile.folder import ProfileFolder
 from researcher_profiles.profile.payloads import list_facts, profile_counts
 from researcher_profiles.schema import PaperRecord, ProfileDocument
 from researcher_profiles.store.db import (
@@ -35,7 +36,7 @@ from researcher_profiles.store.db import (
 from researcher_profiles.store.sql import SqlProfileStore
 from researcher_profiles.store.sql._shared import list_columns_for
 
-from .factories import build_profile_dir
+from .factories import build_profile_dir, private_document
 
 ADA_ORCID = "0000-0002-1825-0097"
 LEE_LOCAL = "local:lee-local-abc123"
@@ -191,13 +192,13 @@ class TestSchema:
 
 
 class TestRoundTrip:
-    """put() -> export_directory() must lose nothing. The primary correctness test."""
+    """put() -> export_folder() must lose nothing. The primary correctness test."""
 
     @pytest.mark.parametrize("which", ["jane", "deep"])
     def test_a_profile_round_trips_byte_for_byte(self, request, empty_sql_store, tmp_path, which):
         src = request.getfixturevalue("jane_doe_dir" if which == "jane" else "deep_dir")
         pid = empty_sql_store.put(ResearcherProfile.from_files(src))
-        out = empty_sql_store.export_directory(pid, tmp_path / "out")
+        out = empty_sql_store.export_folder(pid, tmp_path / "out").root
         _assert_directory_round_trip(src, out)
 
     def test_a_second_put_replaces_rather_than_duplicates(self, empty_sql_store, jane_doe):
@@ -223,22 +224,24 @@ class TestRoundTrip:
     def test_binary_bodies_are_opt_in(self, empty_sql_store, tmp_path):
         store = empty_sql_store
         src = build_profile_dir(tmp_path / "indexed", index="sqlite")
+        (src / "sources" / "cv.pdf").write_bytes(b"%PDF-1.4")
+        doc = json.loads((src / "profile.jsonld").read_text())
+        doc["hasPart"].append(
+            {"contentUrl": "sources/cv.pdf", "encodingFormat": "application/pdf", "role": "cv"}
+        )
+        (src / "profile.jsonld").write_text(json.dumps(doc))
         prof = ResearcherProfile.from_files(src)
-        pid = store.put(prof)
-        with store.session() as s:
-            rows = {r.content_url: r for r in s.exec(select(ArtifactRow)).all()}
-        sqlite_row = rows.get(".cache/embeddings.sqlite")
-        assert sqlite_row is not None, "the manifest entry must survive regardless"
-        assert sqlite_row.data is None
+
+        def stored() -> dict:
+            with store.session() as s:
+                return {r.content_url: r.data for r in s.exec(select(ArtifactRow)).all()}
+
+        store.put(prof)
+        assert stored()["sources/cv.pdf"] is None  # the entry survives, the bytes do not
 
         store.put(prof, include_binary=True)
-        with store.session() as s:
-            row = s.exec(
-                select(ArtifactRow)
-                .where(ArtifactRow.profile_id == pid)
-                .where(ArtifactRow.content_url == ".cache/embeddings.sqlite")
-            ).first()
-        assert row.data == (src / ".cache" / "embeddings.sqlite").read_bytes()
+        assert stored()["sources/cv.pdf"] == b"%PDF-1.4"
+        assert stored()[".cache/embeddings.sqlite"] is None  # never: its vectors are rows
 
 
 FIXED = "2026-01-01T00:00:00+00:00"
@@ -290,7 +293,7 @@ class TestBackendParity:
             lambda: db.index.search_similar("paper_summary", "x"),
             lambda: db.index.build(),
         ):
-            with pytest.raises(NotImplementedError, match="export_directory"):
+            with pytest.raises(NotImplementedError, match="export_folder"):
                 call()
 
 
@@ -437,10 +440,10 @@ class TestIdentity:
         "write",
         [
             lambda s, d: s.get(s.put(ResearcherProfile.from_files(d), slug="jane-doe")),
-            lambda s, d: s.commit_directory("jane-doe", d),
+            lambda s, d: s.commit_folder("jane-doe", ProfileFolder(d)),
             lambda s, d: s.put_document("jane-doe", ResearcherProfile.from_files(d).metadata),
         ],
-        ids=["put", "commit_directory", "put_document"],
+        ids=["put", "commit_folder", "put_document"],
     )
     def test_a_write_at_a_renamed_slug_replaces_the_record(self, jane_store, jane_doe_dir, write):
         """A former slug about the same rid follows its alias; the record keeps its live slug."""
@@ -454,10 +457,10 @@ class TestIdentity:
     @pytest.mark.parametrize(
         "write",
         [
-            lambda s, d: s.commit_directory("jane-doe", d),
+            lambda s, d: s.commit_folder("jane-doe", ProfileFolder(d)),
             lambda s, d: s.put_document("jane-doe", ResearcherProfile.from_files(d).metadata),
         ],
-        ids=["commit_directory", "put_document"],
+        ids=["commit_folder", "put_document"],
     )
     def test_a_write_at_a_renamed_slug_about_another_rid_is_refused(
         self, jane_store, fixture_profile, write
@@ -494,11 +497,11 @@ class TestMerge:
     def _merge(self, store, tmp_path, retired, *, into, rid, slug, name="Lee"):
         return store.merge_into(
             retired,
-            _staged(tmp_path, rid, name),
+            ProfileFolder(_staged(tmp_path, rid, name)),
             survivor_ref=into,
             survivor_rid=rid,
             survivor_slug=slug,
-            build_missing_index=False,
+            build_index=False,
         )
 
     def test_a_regular_merge_keeps_the_survivor_record(self, empty_sql_store, tmp_path):
@@ -603,12 +606,12 @@ class TestBuildState:
 
     def test_export_omits_it_unless_asked(self, contaminated, tmp_path):
         store, pid, _ = contaminated
-        plain = store.export_directory(pid, tmp_path / "plain" / "jane-doe")
+        plain = store.export_folder(pid, tmp_path / "plain" / "jane-doe").root
         assert not (plain.parent / ".build").exists()
 
-        with_build = store.export_directory(
+        with_build = store.export_folder(
             pid, tmp_path / "withbuild" / "jane-doe", with_build=True
-        )
+        ).root
         assert (with_build.parent / ".build" / "jane-doe" / "meta").is_dir()
 
     def test_dropping_the_table_leaves_profiles_loadable(self, contaminated):
@@ -687,11 +690,11 @@ def _merge(store, _pid, tmp_path):
     store.create(_doc(LEE_LOCAL, "Lee"), slug="lee")
     return store.merge_into(
         "lee",
-        _jane_dir(tmp_path / "stage" / "jane-doe"),
+        ProfileFolder(_jane_dir(tmp_path / "stage" / "jane-doe")),
         survivor_ref="jane-doe",
         survivor_rid=ADA_ORCID,
         survivor_slug="jane-doe",
-        build_missing_index=False,
+        build_index=False,
     ).profile_id
 
 
@@ -960,3 +963,56 @@ class TestSeedOnlyVectors:
             ).all()
         assert chunk_rows == []  # private seed vectors never leave the build
         assert empty_sql_store.centroid(pid).shape == (fake_backend.dim,)
+
+
+class TestPrivateDocumentVectors:
+    """A private document moves the stored centroid and leaves no vector row behind it."""
+
+    @staticmethod
+    def _vectors(store, slug) -> tuple[set[str], bytes | None]:
+        """The stored chunk types, and the stored centroid's bytes."""
+        pid = store.profile_id_for(slug)
+        with store.session() as s:
+            types = s.exec(
+                select(ChunkVectorRow.source_type).where(ChunkVectorRow.profile_id == pid)
+            ).all()
+            centroid = s.get(ProfileVectorRow, (pid, "centroid"))
+            return set(types), centroid.vector if centroid is not None else None
+
+    def test_a_refresh_moves_the_centroid_and_stores_no_chunk(
+        self, tmp_path, fake_backend, empty_sql_store
+    ):
+        store = empty_sql_store
+        store.commit_folder(
+            "ada", ProfileFolder(build_profile_dir(tmp_path / "ada")), build_index=True
+        )
+        types, before = self._vectors(store, "ada")
+        store.get("ada").add_private_document(private_document("d1a"))
+        assert store.refresh_vectors("ada") is True
+        types_with, with_doc = self._vectors(store, "ada")
+        assert types_with == types and "private_document" not in types
+        assert with_doc != before
+        store.get("ada").remove_private_document("d1a")
+        assert store.refresh_vectors("ada") is True
+        assert self._vectors(store, "ada") == (types, before)
+
+    def test_removing_the_only_text_removes_the_centroid(
+        self, tmp_path, fake_backend, empty_sql_store
+    ):
+        """That centroid was the document's own vector, and the collection blob serves it."""
+        store = empty_sql_store
+        d = build_profile_dir(
+            tmp_path / "student",
+            level="lite",
+            personality=False,
+            summaries=False,
+            papers=[{"paper_id": "none2024", "title": "No abstract"}],
+        )
+        store.commit_folder("student", ProfileFolder(d))
+        assert store.refresh_vectors("student") is False  # nothing to embed, nothing stored
+        store.get("student").add_private_document(private_document("d1a"))
+        assert store.refresh_vectors("student") is True
+        assert self._vectors(store, "student")[1] is not None
+        store.get("student").remove_private_document("d1a")
+        assert store.refresh_vectors("student") is True
+        assert self._vectors(store, "student") == (set(), None)

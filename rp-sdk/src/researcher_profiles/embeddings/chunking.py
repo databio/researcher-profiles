@@ -3,6 +3,16 @@
 import re
 from dataclasses import dataclass, field
 
+from ..schema import (
+    CV_URL,
+    GRANTS_URL,
+    PAPERS_URL,
+    PRIVATE_DOCUMENTS_URL,
+    SEED_PAPERS_URL,
+    ProfilePath,
+)
+from ..schema._sources import listed_paper_id_from_node
+
 _H2_RE = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
 _H3_RE = re.compile(r"^###\s+(.+?)\s*$", re.MULTILINE)
 # Citation tags like [foo2024bar] or [foo2024bar, baz2025qux]. A paper id
@@ -13,9 +23,14 @@ _H3_RE = re.compile(r"^###\s+(.+?)\s*$", re.MULTILINE)
 _PAPER_ID = r"(?:[^\W\d_A-Z][\w-]*?\d{4}[\w-]*|\d{4}[^\W\d_A-Z]{2,}[\w-]*|\d{8,})"
 _CITATION_RE = re.compile(rf"\[(?:{_PAPER_ID}(?:,\s*)?)+\]")
 _ABSTRACT_ONLY_RE = re.compile(r"\[abstract-only\]\s*", re.IGNORECASE)
+_SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+")
 
 MAX_CHUNK_CHARS = 8000
 SECTION_SPLIT_THRESHOLD = 2000
+
+#: Longest piece of a private document, in characters: about what the default
+#: model reads of one text (256 tokens). Past it the model drops the rest.
+PRIVATE_DOC_CHUNK_CHARS = 1000
 
 #: Chunk source types that represent a paper: abstracts (``lite``) and
 #: summaries (``full``/``deep``). Anything counting papers must use both, or
@@ -23,9 +38,12 @@ SECTION_SPLIT_THRESHOLD = 2000
 PAPER_CHUNK_TYPES = ("paper_summary", "paper_abstract")
 
 #: Chunk source types that shape the centroid and the profile vector but are
-#: never returned as a passage, a search hit or match evidence: interest seed
-#: papers are not the researcher's own text.
-RANK_ONLY_SOURCE_TYPES = frozenset({"seed_abstract"})
+#: never returned as a passage, a search hit or match evidence, at any tier:
+#: interest seed papers are not the researcher's own text, and private documents
+#: are nobody's to read. Not-interested papers have no source type at all: they
+#: are never chunked, because ``blend_centroid`` would average them in as
+#: evidence of what the person wants.
+RANK_ONLY_SOURCE_TYPES = frozenset({"seed_abstract", "private_document"})
 
 
 @dataclass
@@ -251,6 +269,53 @@ def chunk_seed(title: str, abstract: str | None, seed_id: str) -> list[Chunk]:
     return chunks
 
 
+def _split_sentences(text: str, limit: int) -> list[str]:
+    """``text`` packed into pieces of at most ``limit`` chars, cut at sentence ends.
+
+    A sentence longer than ``limit`` is cut where the limit falls.
+    """
+    out: list[str] = []
+    buf = ""
+    for sentence in _SENTENCE_END_RE.split(text):
+        if buf and len(buf) + 1 + len(sentence) <= limit:
+            buf = f"{buf} {sentence}"
+            continue
+        if buf:
+            out.append(buf)
+        while len(sentence) > limit:
+            out.append(sentence[:limit])
+            sentence = sentence[limit:]
+        buf = sentence
+    if buf:
+        out.append(buf)
+    return out
+
+
+def chunk_private_document(title: str, text: str, doc_id: str) -> list[Chunk]:
+    """Chunk one private document's summary, short enough that all of it is embedded.
+
+    Split at paragraphs, then at sentence ends. The title leads the first
+    piece's ``embed_text``. Rank-only, like a seed.
+    """
+    pieces: list[str] = []
+    for part in _split_long_paragraph((text or "").strip(), limit=PRIVATE_DOC_CHUNK_CHARS):
+        if len(part) > PRIVATE_DOC_CHUNK_CHARS:
+            pieces.extend(_split_sentences(part, PRIVATE_DOC_CHUNK_CHARS))
+        else:
+            pieces.append(part)
+    title = (title or "").strip()
+    return [
+        Chunk(
+            source_type="private_document",
+            source_id=doc_id,
+            chunk_index=i,
+            text=piece,
+            embed_text=f"{title}\n\n{piece}" if title and i == 0 else piece,
+        )
+        for i, piece in enumerate(p for p in pieces if p.strip())
+    ]
+
+
 def chunk_cv(text: str) -> list[Chunk]:
     """Chunk a sources/cv.md document on H2/H3 boundaries (``deep`` profiles)."""
     return _chunk_markdown_doc(text, "cv", "cv")
@@ -267,10 +332,18 @@ def chunk_web(text: str, page_id: str) -> list[Chunk]:
 
 #: Every chunk ``source_type`` the enumerator can produce.
 ALL_SOURCE_TYPES = frozenset(
-    {"expertise", "soul", "paper_summary", "paper_abstract", "grant", "cv", "web", "seed_abstract"}
+    {
+        "expertise",
+        "soul",
+        "paper_summary",
+        "paper_abstract",
+        "grant",
+        "cv",
+        "web",
+        "seed_abstract",
+        "private_document",
+    }
 )
-
-_SUMMARY_SUFFIX = ".summary.md"
 
 
 def strip_frontmatter(text: str) -> str:
@@ -283,7 +356,7 @@ def strip_frontmatter(text: str) -> str:
     return text[end + len("\n---") :].lstrip("\n")
 
 
-def _collection_entries(storage, content_url: str) -> list:
+def _collection_entries(storage, content_url: ProfilePath) -> list:
     """The raw ``hasPart`` entries of a collection artifact, ``[]`` when absent."""
     import json
 
@@ -305,26 +378,29 @@ def _corpus_ids(storage) -> set[str] | None:
     None means "no corpus to filter against" (a profile with no papers
     file), not "an empty corpus".
     """
-    if not storage.artifact_text("sources/papers.jsonld"):
+    if not storage.artifact_text(PAPERS_URL):
         return None
     return {
         str(e["paper_id"])
-        for e in _collection_entries(storage, "sources/papers.jsonld")
+        for e in _collection_entries(storage, PAPERS_URL)
         if isinstance(e, dict) and e.get("paper_id")
     }
 
 
 def _seed_chunks(storage) -> list[Chunk]:
-    """``seed_abstract`` chunks for every seed in ``sources/seed_papers.jsonld``."""
+    """``seed_abstract`` chunks for every seed in ``sources/seed_papers.jsonld``.
+
+    Each seed id is indexed once: a chunk's key must be unique.
+    """
     out: list[Chunk] = []
-    for entry in _collection_entries(storage, "sources/seed_papers.jsonld"):
+    seen: set[str] = set()
+    for entry in _collection_entries(storage, SEED_PAPERS_URL):
         if not isinstance(entry, dict):
             continue
-        oa = str(entry.get("openalex_id") or "").strip()
-        doi = str(entry.get("doi") or "").strip()
-        seed_id = oa.rstrip("/").rsplit("/", 1)[-1] if oa else (f"doi:{doi}" if doi else "")
-        if not seed_id:
+        seed_id = listed_paper_id_from_node(entry)
+        if seed_id is None or seed_id in seen:
             continue
+        seen.add(seed_id)
         out.extend(
             chunk_seed(
                 str(entry.get("name") or entry.get("title") or ""), entry.get("abstract"), seed_id
@@ -333,19 +409,33 @@ def _seed_chunks(storage) -> list[Chunk]:
     return out
 
 
-def _web_page_ids(storage) -> list[str]:
-    """Stems of ``sources/web/*.md`` the storage holds, sorted."""
-    try:
-        parts, subjects = storage.build_manifest()
-    # A backend that cannot enumerate has no web pages.
-    except Exception:
-        return []
-    ids = set()
-    for ref in [*parts, *subjects]:
-        url = getattr(ref, "content_url", "") or ""
-        if url.startswith("sources/web/") and url.endswith(".md") and url.count("/") == 2:
-            ids.add(url[len("sources/web/") : -len(".md")])
-    return sorted(ids)
+def _private_document_chunks(storage) -> list[Chunk]:
+    """``private_document`` chunks for every entry in ``sources/private_documents.jsonld``.
+
+    Each ``doc_id`` is indexed once: a chunk's key must be unique.
+    """
+    out: list[Chunk] = []
+    seen: set[str] = set()
+    for entry in _collection_entries(storage, PRIVATE_DOCUMENTS_URL):
+        if not isinstance(entry, dict):
+            continue
+        doc_id = str(entry.get("doc_id") or "")
+        if not doc_id or doc_id in seen:
+            continue
+        seen.add(doc_id)
+        out.extend(
+            chunk_private_document(
+                str(entry.get("name") or ""), str(entry.get("abstract") or ""), doc_id
+            )
+        )
+    return out
+
+
+def _web_pages(storage) -> list[ProfilePath]:
+    """The ``sources/web/*.md`` files the storage holds, sorted."""
+    return sorted(
+        p for p in storage.held() if p.segments[:-1] == ("sources", "web") and p.endswith(".md")
+    )
 
 
 def enumerate_source_chunks(
@@ -370,7 +460,10 @@ def enumerate_source_chunks(
     skipped) and any SOUL its owner wrote; ``full`` and ``deep`` over expertise, SOUL and summaries, and
     ``deep`` adds grants, the CV and web pages. A ``full`` or ``deep`` profile
     with no summaries yet is indexed over its abstracts, as ``lite`` is.
-    Every level adds the interest seed papers (``seed_abstract``).
+    Every level adds the interest seed papers (``seed_abstract``) and the
+    private documents (``private_document``), and no level adds the
+    not-interested papers: a consumer that wants vectors for those embeds their
+    titles and abstracts itself.
 
     ``corpus_only`` skips a summary whose paper is not in
     ``sources/papers.jsonld``. Off by default: the format does not require
@@ -408,6 +501,8 @@ def enumerate_source_chunks(
         )
     if "seed_abstract" in want:
         out.extend(_seed_chunks(storage))
+    if "private_document" in want:
+        out.extend(_private_document_chunks(storage))
     return out
 
 
@@ -418,7 +513,7 @@ def _lite_abstract_chunks(storage, build_state) -> list[Chunk]:
     key (type, id, index) must be unique."""
     out: list[Chunk] = []
     seen: set[str] = set()
-    for i, entry in enumerate(_collection_entries(storage, "sources/papers.jsonld")):
+    for i, entry in enumerate(_collection_entries(storage, PAPERS_URL)):
         if not isinstance(entry, dict):
             continue
         paper_id = str(entry.get("paper_id") or entry.get("openalex_id") or f"paper-{i}")
@@ -458,7 +553,7 @@ def _narrative_chunks(
         out.extend(_lite_abstract_chunks(storage, build_state))
     if level == "deep":
         if "grant" in want:
-            for i, entry in enumerate(_collection_entries(storage, "sources/grants.jsonld")):
+            for i, entry in enumerate(_collection_entries(storage, GRANTS_URL)):
                 if not isinstance(entry, dict):
                     continue
                 grant_id = str(entry.get("id") or f"grant-{i}")
@@ -466,12 +561,13 @@ def _narrative_chunks(
                     chunk_grant(str(entry.get("name") or ""), entry.get("abstract"), grant_id)
                 )
         if "cv" in want:
-            cv = storage.artifact_text("sources/cv.md")
+            cv = storage.artifact_text(CV_URL)
             if cv:
                 out.extend(chunk_cv(strip_frontmatter(cv)))
         if "web" in want:
-            for page_id in _web_page_ids(storage):
-                body = storage.artifact_text(f"sources/web/{page_id}.md")
+            for page in _web_pages(storage):
+                body = storage.artifact_text(page)
                 if body:
+                    page_id = page.segments[-1].removesuffix(".md")
                     out.extend(chunk_web(strip_frontmatter(body), page_id))
     return out

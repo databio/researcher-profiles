@@ -68,6 +68,23 @@ def test_parse_work_normalizations_not_in_golden():
     assert rec.topics == ["T10222", "T11289"]  # primary topic first, each once, bare ids
 
 
+def test_repeated_mesh_rows_collapse_to_one_heading():
+    """OpenAlex has one row per qualifier; the descriptor is major when any row is."""
+
+    def row(ui, name, major):
+        return {"descriptor_ui": ui, "descriptor_name": name, "is_major_topic": major}
+
+    rows = [
+        row("D009369", None, False),
+        row("D001943", "Breast Neoplasms", False),
+        row("D009369", "Neoplasms", True),
+        row("D009369", "Neoplasms", False),
+        row(None, "No id", True),
+    ]
+    got = [(h.descriptor, h.name, h.major) for h in parse_work(_raw_work(mesh=rows)).mesh]
+    assert got == [("D009369", "Neoplasms", True), ("D001943", "Breast Neoplasms", False)]
+
+
 @pytest.mark.parametrize(
     "overrides",
     [{"title": ""}, {"title": "   "}, {"publication_year": None}],
@@ -150,7 +167,7 @@ def test_to_normalized_dict_uses_authors_key():
 # External consumers bind to the emitted shape: the goldens pin the FULL dict of each emitter.
 
 
-@pytest.mark.parametrize("fixture", ["article", "book_chapter"])
+@pytest.mark.parametrize("fixture", ["article", "book_chapter", "mesh_article"])
 def test_openalex_output_contract_golden(fixture):
     raw = json.loads((_OPENALEX_FIXTURES / f"{fixture}.work.json").read_text())
     golden = json.loads((_OPENALEX_FIXTURES / f"{fixture}.golden.json").read_text())
@@ -295,6 +312,30 @@ class TestFetchNewWorks:
         assert len(out) == 1
         assert out[0].openalex_id == "W1"
         assert out[0].title == "A Candidate Work"
+
+    def test_newest_first_sorts_and_bounds_every_query(self):
+        from datetime import date
+
+        from researcher_profiles.openalex import fetch_new_works
+
+        # A query that hits its page cap keeps only what comes first: unsorted,
+        # that is the most-cited works; unbounded, the works dated in the future.
+        client, calls = self._stub(
+            lambda p: {"results": [_fetch_work()], "meta": {"next_cursor": None}}
+        )
+        fetch_new_works(
+            client,
+            since=date(2026, 11, 24),
+            until=date(2026, 12, 8),
+            newest_first=True,
+            topics=["chromatin biology", "T10002"],
+            seed_work_ids=["W9"],
+            author_orcids=["0000-0002-1825-0097"],
+        )
+        window = "from_publication_date:2026-11-24,to_publication_date:2026-12-08,"
+        assert len(calls) == 4  # topic ids, free text, cites, followed
+        assert all(c["sort"] == "publication_date:desc" for c in calls)
+        assert all(c["filter"].startswith(window) for c in calls)
 
     def test_followed_authors_get_a_chunked_one_page_query_and_are_tagged(self, monkeypatch):
         from researcher_profiles.openalex import fetch_new_works
@@ -725,38 +766,55 @@ class TestPaperKeyPhrases:
         assert paper_key_phrases(papers, top_n=1) == ["deep learning"]
 
 
+def _topic_interest(code="T1", **entry):
+    """One typed interest in an OpenAlex topic; declared unless ``entry`` says otherwise."""
+    from researcher_profiles.schema import ResearchInterest
+
+    return ResearchInterest.model_validate(
+        {
+            "concept": {
+                "@id": f"https://openalex.org/{code}",
+                "system": "https://openalex.org/topics",
+                "code": code,
+                "display": f"Topic {code}",
+            },
+            "method": "declared",
+            "generator": "user",
+            "assertedAt": "2026-09-25T12:00:00Z",
+            **entry,
+        }
+    )
+
+
 class TestTopicMatches:
-    def test_declared_positive_and_inferred_count(self):
+    def test_every_positive_weight_counts_in_the_works_topic_order(self):
         from researcher_profiles.openalex import topic_matches
-        from researcher_profiles.schema import ResearchInterest
 
-        def ri(code, weight=None, share=None):
-            return ResearchInterest.model_validate(
-                {
-                    "concept": {
-                        "@id": f"https://openalex.org/{code}",
-                        "system": "https://openalex.org/topics",
-                        "code": code,
-                        "display": f"Topic {code}",
-                    },
-                    "weight": weight,
-                    "method": "declared" if weight is not None else "inferred",
-                    "generator": "user" if weight is not None else "openalex-topics@2026-09",
-                    "assertedAt": "2026-09-25T12:00:00Z",
-                    "evidence": {"papers": ["W1"], "share": share} if share else None,
-                }
-            )
-
-        interests = [ri("T1", 1), ri("T2", -0.5), ri("T3", share=0.3), ri("T4")]
-        got = topic_matches(["T4", "https://openalex.org/T3", "T2", "T1", "T9"], interests)
-        assert got == ["Topic T3", "Topic T1"]
+        interests = [
+            _topic_interest("T1", weight=1),
+            _topic_interest("T2", weight=-0.5),
+            _topic_interest("T3", method="inferred", evidence={"papers": ["W1"], "share": 0.3}),
+            _topic_interest("T4", method="inferred"),
+            _topic_interest("T5", method="inferred", weight=0.5),
+            _topic_interest("T6", method="inferred", weight=-0.5),
+        ]
+        topics = ["T4", "https://openalex.org/T5", "T3", "T2", "T6", "T1", "T9"]
+        got = topic_matches(topics, interests)
+        assert [(e.concept.code, e.method) for e in got] == [("T5", "inferred"), ("T1", "declared")]
 
 
-def _raises_http_error(path, params):
-    """A client ``get`` stub that fails the way a real 404 does."""
-    from researcher_profiles.openalex_client import OpenAlexHTTPError
+def _answering(status: int | None):
+    """A real client whose server answers ``status``, or never answers (``None``)."""
+    import httpx
 
-    raise OpenAlexHTTPError(f"OpenAlex {path}: HTTP 404")
+    from researcher_profiles.openalex_client import OpenAlexClient
+
+    def handler(request):
+        if status is None:
+            raise httpx.ConnectTimeout("no answer")
+        return httpx.Response(status, json={"error": "x"})
+
+    return OpenAlexClient("key", transport=httpx.MockTransport(handler))
 
 
 class TestFetchWork:
@@ -787,13 +845,12 @@ class TestFetchWork:
     @pytest.mark.parametrize(
         "stub,ref",
         [
-            (_raises_http_error, "W_missing"),
             # No title/year -> parse_work returns None -> fetch_work returns None.
             (lambda path, params: {"id": "x"}, "W_bad"),
             # An empty ref never reaches the client.
             (None, ""),
         ],
-        ids=["http-error", "unparseable-work", "empty-id"],
+        ids=["unparseable-work", "empty-id"],
     )
     def test_returns_none(self, stub, ref):
         import researcher_profiles.openalex as oa
@@ -801,15 +858,44 @@ class TestFetchWork:
         client = FakeClient(stub or (lambda path, params: pytest.fail("no call expected")))
         assert oa.fetch_work(client, ref) is None
 
-    def test_budget_error_still_raises(self):
+    @pytest.mark.parametrize("kind,value", [("openalex", "W1"), ("doi", "10.5555/x")])
+    def test_only_an_answer_about_the_id_means_no_such_work(self, kind, value):
         import researcher_profiles.openalex as oa
-        from researcher_profiles.openalex_client import OpenAlexBudgetError
+        from researcher_profiles.openalex_client import OpenAlexError
 
-        def over_budget(path, params):
-            raise OpenAlexBudgetError("OpenAlex /works/W1: HTTP 429")
+        for status in (404, 400):
+            assert oa.resolve_work(_answering(status), kind, value) is None
+        for status in (None, 500, 503, 504, 429, 401, 403, 302):
+            with pytest.raises(OpenAlexError):
+                oa.resolve_work(_answering(status), kind, value)
 
-        with pytest.raises(OpenAlexBudgetError):
-            oa.fetch_work(FakeClient(over_budget), "W1")
+
+class TestFetchWorkMeta:
+    def test_chunks_ids_and_keys_each_work_by_its_own_id(self):
+        from researcher_profiles.openalex import fetch_work_meta
+
+        article = json.loads((_OPENALEX_FIXTURES / "mesh_article.work.json").read_text())
+
+        def respond(path, params):
+            ids = params["filter"].removeprefix("openalex_id:").split("|")
+            assert len(ids) <= 100
+            # Answers in its own order, and leaves one work out.
+            works = [{"id": f"https://openalex.org/{i}"} for i in ids if i != "W7"]
+            return {"results": [article if w["id"] == article["id"] else w for w in works[::-1]]}
+
+        client = FakeClient(respond)
+        asked = [f"W{i}" for i in range(149)] + ["https://openalex.org/W2917837889", "W3", "", "x"]
+        got = fetch_work_meta(client, asked)
+
+        assert [len(p["filter"].split("|")) for _, p in client.calls] == [100, 50]
+        assert set(got) == {f"W{i}" for i in range(149)} - {"W7"} | {"W2917837889"}
+        meta = got["W2917837889"]
+        assert meta.topics == ["T10556", "T12103", "T10552"]
+        assert [h.descriptor for h in meta.mesh if h.major] == ["D003906", "D009369", "D019049"]
+        assert meta.referenced_works == ["W70349491", "W117544409", "W130099911"]
+        assert meta.author_ids == ["A0000001", "A0000002"]
+        assert meta.author_orcids == ["0000-0002-0000-0001"]
+        assert got["W1"] == ([], [], [], [], [])
 
 
 class TestTopicPrevalence:
@@ -851,31 +937,40 @@ class TestTopicScore:
             ({"weight": 1}, 1.0),
             ({"weight": -0.5}, -0.5),
             ({"weight": -1}, None),
-            ({"method": "inferred", "evidence": {"papers": ["W1"], "share": 0.4}}, 0.2),
+            ({"method": "inferred", "evidence": {"papers": ["W1"], "share": 0.4}}, 0.0),
             ({"method": "inferred"}, 0.0),
+            ({"method": "inferred", "weight": 0.5}, 0.25),
+            ({"method": "inferred", "weight": -1}, -0.5),
+            ({"method": "imported", "weight": 1}, 0.5),
         ],
-        ids=["boost", "push-down", "hard-exclude", "inferred-share-at-half", "no-weight-no-share"],
+        ids=[
+            "boost",
+            "push-down",
+            "hard-exclude",
+            "inferred-share-adds-nothing",
+            "no-weight-no-share",
+            "inferred-weight-counts-half",
+            "inferred-minus-one-never-excludes",
+            "imported-weight-counts-half",
+        ],
     )
     def test_score_for_one_shared_topic(self, entry, expected):
         from researcher_profiles.openalex import topic_score
-        from researcher_profiles.schema import ResearchInterest
 
-        interest = ResearchInterest.model_validate(
-            {
-                "concept": {
-                    "@id": "https://openalex.org/T1",
-                    "system": "https://openalex.org/topics",
-                    "code": "T1",
-                    "display": "T1",
-                },
-                "method": "declared",
-                "generator": "user",
-                "assertedAt": "2026-09-25T12:00:00Z",
-                **entry,
-            }
-        )
-        score = topic_score(["https://openalex.org/T1", "T2"], [interest])
+        score = topic_score(["https://openalex.org/T1", "T2"], [_topic_interest(**entry)])
         assert score == (None if expected is None else pytest.approx(expected))
+
+    def test_the_inferred_factor_is_the_callers_to_set(self):
+        from researcher_profiles.openalex import topic_score
+
+        entry = _topic_interest(method="inferred", weight=1)
+        assert topic_score(["T1"], [entry], inferred_weight_factor=0.25) == pytest.approx(0.25)
+
+    def test_a_newer_inferred_weight_never_beats_a_declared_one(self):
+        from researcher_profiles.openalex import topic_score
+
+        votes = _topic_interest(method="inferred", weight=-0.5, assertedAt="2026-12-01T00:00:00Z")
+        assert topic_score(["T1"], [votes, _topic_interest(weight=1)]) == pytest.approx(1.0)
 
 
 class TestMatchPapers:

@@ -11,23 +11,23 @@ from ..embeddings.cache import SearchHit
 from ..errors import CapabilityUnavailableError, ProfileError, ProfileLoadError
 from ..models.results import CitationRef, Idea, PersonaResponse, Riff
 from ..profile import ResearcherProfile
-from ..profile.storage import (
+from ..profile.storage import LazySummaries, ReadOnlyArtifactStorage
+from ..schema import (
     CITATIONS_URL,
     EXPERTISE_URL,
     GRANTS_URL,
     PAPERS_URL,
+    PROFILE_DOCUMENT,
     SOUL_URL,
     SUMMARY_SUFFIX,
-    LazySummaries,
-    ReadOnlyArtifactStorage,
-)
-from ..schema import (
     ArtifactRef,
     GrantRecord,
     GrantsDocument,
     PaperRecord,
     PapersDocument,
     ProfileDocument,
+    ProfilePath,
+    summary_path,
 )
 from ..schema.jsonld import canonical_dumps
 from ._http import _compact, auth_headers
@@ -45,7 +45,7 @@ def _summary_id_of(content_url: str) -> Optional[str]:
     return None
 
 
-def _empty_collection_envelope(content_url: str, about: Optional[str]) -> dict:
+def _empty_collection_envelope(content_url: ProfilePath, about: Optional[str]) -> dict:
     """A works/grants collection node with no ``hasPart``, from nothing."""
     doc = (
         PapersDocument(about=about, has_part=[])
@@ -478,7 +478,7 @@ class ApiArtifactStorage(ReadOnlyArtifactStorage):
 
     # Raw bodies
 
-    def artifact_text(self, content_url: str) -> Optional[str]:
+    def artifact_text(self, content_url: ProfilePath) -> Optional[str]:
         """Only what v1 serves: soul, expertise, and paper summaries.
 
         Returns ``None`` otherwise, rather than an invented empty body. The v1
@@ -495,11 +495,11 @@ class ApiArtifactStorage(ReadOnlyArtifactStorage):
                 return summaries[summary_id]
         return None
 
-    def artifact_bytes(self, content_url: str) -> Optional[bytes]:
+    def artifact_bytes(self, content_url: ProfilePath) -> Optional[bytes]:
         text = self.artifact_text(content_url)
         return None if text is None else text.encode("utf-8")
 
-    def collection_envelope(self, content_url: str) -> dict:
+    def collection_envelope(self, content_url: ProfilePath) -> dict:
         return _empty_collection_envelope(content_url, self._about())
 
     def _about(self) -> Optional[str]:
@@ -610,11 +610,11 @@ class StaticArtifactStorage(ReadOnlyArtifactStorage):
 
     # Fetch helper
 
-    def _fetch(self, relpath: str) -> Optional[str]:
-        """GET ``<base_url>/<relpath>``; ``None`` on 404."""
+    def _fetch(self, path: ProfilePath) -> Optional[str]:
+        """GET ``<base_url>/<path>``; ``None`` on 404."""
         import httpx
 
-        url = f"{self.base_url}/{relpath}"
+        url = f"{self.base_url}/{path}"
         try:
             resp = self._http.get(url)
         except httpx.HTTPError as e:
@@ -628,7 +628,8 @@ class StaticArtifactStorage(ReadOnlyArtifactStorage):
         return resp.text
 
     def _fetch_summary(self, paper_id: str) -> str:
-        body = self._fetch(f"sources/summaries/{paper_id}{SUMMARY_SUFFIX}")
+        path = summary_path(paper_id)
+        body = None if path is None else self._fetch(path)
         if body is None:
             raise KeyError(paper_id)
         return body
@@ -638,7 +639,7 @@ class StaticArtifactStorage(ReadOnlyArtifactStorage):
     def content_hash(self) -> str:
         """``"sha256:<hex>"`` over the fetched document + soul."""
         h = hashlib.sha256()
-        raw = self._fetch("profile.jsonld")
+        raw = self._fetch(PROFILE_DOCUMENT)
         data = json.loads(raw) if raw is not None else {}
         h.update(canonical_dumps(data if isinstance(data, dict) else {}).encode("utf-8"))
         h.update(b"\x00")
@@ -646,8 +647,8 @@ class StaticArtifactStorage(ReadOnlyArtifactStorage):
         return f"sha256:{h.hexdigest()}"
 
     def load_document(self) -> ProfileDocument:
-        url = f"{self.base_url}/profile.jsonld"
-        raw = self._fetch("profile.jsonld")
+        url = f"{self.base_url}/{PROFILE_DOCUMENT}"
+        raw = self._fetch(PROFILE_DOCUMENT)
         if raw is None:
             raise ProfileLoadError(url, "no profile.jsonld at base URL")
         try:
@@ -713,7 +714,7 @@ class StaticArtifactStorage(ReadOnlyArtifactStorage):
 
     # Raw bodies
 
-    def artifact_text(self, content_url: str) -> Optional[str]:
+    def artifact_text(self, content_url: ProfilePath) -> Optional[str]:
         """Whatever the host serves at that relative path.
 
         A published static directory is the manifest's address space, so any
@@ -722,11 +723,11 @@ class StaticArtifactStorage(ReadOnlyArtifactStorage):
         """
         return self._fetch(content_url)
 
-    def artifact_bytes(self, content_url: str) -> Optional[bytes]:
+    def artifact_bytes(self, content_url: ProfilePath) -> Optional[bytes]:
         text = self._fetch(content_url)
         return None if text is None else text.encode("utf-8")
 
-    def collection_envelope(self, content_url: str) -> dict:
+    def collection_envelope(self, content_url: ProfilePath) -> dict:
         raw = self._fetch(content_url)
         if raw is not None:
             try:

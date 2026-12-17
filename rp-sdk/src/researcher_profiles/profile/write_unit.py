@@ -28,9 +28,12 @@ class WriteContext:
     slug: str
     rid: str
     #: Which artifact(s) this unit is writing: ``"document"``, ``"soul"``,
-    #: ``"expertise"``, ``"papers"``, ``"grants"``, ``"citations"``,
-    #: ``"summary"``, ``"build_state"``, ``"create"``, ``"delete"``,
-    #: ``"import"``, ``"merge"``. A hook may filter on it; most will not.
+    #: ``"expertise"``, ``"papers"``, ``"paper_tags"`` (the paper list, with
+    #: only ``topics`` or ``mesh`` changed), ``"grants"``, ``"citations"``,
+    #: ``"seed_papers"``, ``"not_interested_papers"`` (either of these may also
+    #: take works off the other list), ``"private_documents"``, ``"summary"``,
+    #: ``"build_state"``, ``"create"``, ``"delete"``, ``"import"``, ``"merge"``.
+    #: A hook may filter on it; most will not.
     kind: str
     #: The backend's transaction handle, or ``None`` when the backend has none.
     #: For a SQL store this is the SQLAlchemy ``Session`` the write is going

@@ -25,7 +25,7 @@ see :mod:`._vectors`.
 
 Not supported: ``validate()`` and ``prof.index`` (index building needs a local
 directory). Each raises ``CapabilityUnavailableError``; export with
-:meth:`SqlProfileStore.export_directory` (or ``rp db pull``) first.
+:meth:`SqlProfileStore.export_folder` (or ``rp db pull``) first.
 """
 
 from ._storage import SqlArtifactStorage

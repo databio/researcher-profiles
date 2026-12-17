@@ -17,6 +17,7 @@ from researcher_profiles import ResearcherProfile
 from researcher_profiles.embeddings.cache import SqliteEmbeddingIndex
 from researcher_profiles.embeddings.flat import FlatEmbeddingIndex, write_flat_export
 from researcher_profiles.errors import CapabilityUnavailableError, ProfileWriteError
+from researcher_profiles.profile.folder import ProfileFolder
 from researcher_profiles.publish import build_site, render_profile
 from researcher_profiles.store import FilesystemProfileStore, ProfileNotFoundError
 from researcher_profiles.store.http import HttpProfileStore
@@ -204,25 +205,21 @@ class TestHttpStoreReads:
         assert prof.slug == "ada-lovelace"
         assert prof.rid == _RIDS["ada-lovelace"]
 
-    def test_artifact_bytes_refuses_to_climb_out_of_the_profile(self, http_store):
-        with pytest.raises(ProfileNotFoundError, match="not inside profile"):
-            http_store.artifact_bytes("ada-lovelace", "../grace-hopper/profile.jsonld")
-
-    def test_export_directory_round_trips_the_published_form(self, http_store, tmp_path):
-        out = http_store.export_directory("ada-lovelace", tmp_path / "exported")
+    def test_export_folder_round_trips_the_published_form(self, http_store, tmp_path):
+        out = http_store.export_folder("ada-lovelace", tmp_path / "exported").root
         assert (out / "profile.jsonld").is_file()
         assert (out / "embeddings" / "index.json").is_file()
         # The export is searchable on its own, with no network and no sqlite.
-        assert FlatEmbeddingIndex.load(out / "embeddings").count > 0
+        assert FlatEmbeddingIndex.load(out).count > 0
 
     @pytest.mark.parametrize(
         "call",
         [
             lambda s: s.delete("ada-lovelace"),
-            lambda s: s.commit_directory("x", Path("/tmp/nope")),
+            lambda s: s.commit_folder("x", ProfileFolder(Path("/tmp/nope"))),
             lambda s: s.put_document("ada-lovelace", None),
         ],
-        ids=["delete", "commit_directory", "put_document"],
+        ids=["delete", "commit_folder", "put_document"],
     )
     def test_every_writer_is_refused(self, http_store, call):
         with pytest.raises(ProfileWriteError, match="remote profile site"):
@@ -381,7 +378,7 @@ class TestFilesystemStoreVectors:
         (indexed_root / "ada-lovelace" / ".cache" / "embeddings.sqlite").unlink()
         fs_store.evict("ada-lovelace")
         idx = fs_store.vector_index("ada-lovelace")
-        published = FlatEmbeddingIndex.load(indexed_root / "ada-lovelace" / "embeddings")
+        published = FlatEmbeddingIndex.load(indexed_root / "ada-lovelace")
         assert idx.count == published.count
         assert idx.search(_QUERY, k=3)
         assert fs_store.centroid("ada-lovelace").shape == (16,)
@@ -441,7 +438,7 @@ class TestSqlStoreVectors:
     def test_the_rows_rebuild_the_published_blob_exactly(self, sql_store, indexed_root):
         """Round trip: the bytes served from rows equal the bytes exported to disk."""
         emb = indexed_root / "ada-lovelace" / "embeddings"
-        published = FlatEmbeddingIndex.load(emb)
+        published = FlatEmbeddingIndex.load(emb.parent)
         assert np.array_equal(sql_store.vector_index("ada-lovelace").vectors, published.vectors)
 
     def test_a_profile_ingested_without_an_index_says_so(self, sql_store, indexed_root):
@@ -455,16 +452,16 @@ class TestSqlStoreVectors:
 
     def test_export_writes_the_flat_form_and_no_sqlite_blob(self, sql_store, tmp_path):
         """``index.json`` is regenerated beside its blob; nothing reconstitutes the sqlite."""
-        out = sql_store.export_directory("ada-lovelace", tmp_path / "out")
+        out = sql_store.export_folder("ada-lovelace", tmp_path / "out").root
         assert not (out / ".cache" / "embeddings.sqlite").exists()
-        idx = FlatEmbeddingIndex.load(out / "embeddings")
+        idx = FlatEmbeddingIndex.load(out)
         assert idx.count == sql_store.vector_index("ada-lovelace").count
         assert np.array_equal(idx.vectors, sql_store.vector_index("ada-lovelace").vectors)
 
     def test_an_exported_profile_still_ranks_through_a_directory_store(self, sql_store, tmp_path):
         root = tmp_path / "exported"
         for slug in _RIDS:
-            sql_store.export_directory(slug, root / slug)
+            sql_store.export_folder(slug, root / slug)
         exported = FilesystemProfileStore(root)
         assert [m.profile.slug for m in exported.match.rank(_QUERY, k=2, diversify=False)]
 
@@ -494,7 +491,7 @@ class TestSqlStoreVectors:
         """A downloaded profile has ``embeddings/`` and no ``.cache/``; ingest must keep its vectors."""
         store = empty_sql_store
         prof_dir = indexed_root / "ada-lovelace"
-        published = FlatEmbeddingIndex.load(prof_dir / "embeddings")
+        published = FlatEmbeddingIndex.load(prof_dir)
         (prof_dir / ".cache" / "embeddings.sqlite").unlink()
 
         store.put(ResearcherProfile.from_files(prof_dir))
@@ -560,7 +557,7 @@ class TestFlatFromBytes:
     def test_from_bytes_and_load_agree(self, indexed_root):
         emb = indexed_root / "ada-lovelace" / "embeddings"
         from_bytes = FlatEmbeddingIndex.from_bytes(*_flat_parts(emb))
-        assert np.array_equal(from_bytes.vectors, FlatEmbeddingIndex.load(emb).vectors)
+        assert np.array_equal(from_bytes.vectors, FlatEmbeddingIndex.load(emb.parent).vectors)
 
     def test_a_truncated_blob_is_refused(self, indexed_root):
         index_json, blob, chunks = _flat_parts(indexed_root / "ada-lovelace" / "embeddings")
@@ -568,7 +565,88 @@ class TestFlatFromBytes:
             FlatEmbeddingIndex.from_bytes(index_json, blob[:-4], chunks)
 
     def test_the_flat_centroid_is_the_normalized_mean_of_its_rows(self, indexed_root):
-        flat = FlatEmbeddingIndex.load(indexed_root / "ada-lovelace" / "embeddings")
+        flat = FlatEmbeddingIndex.load(indexed_root / "ada-lovelace")
         expected = flat.vectors.mean(axis=0)
         expected = expected / np.linalg.norm(expected)
         assert np.allclose(flat.centroid(), expected, atol=1e-6)
+
+
+class _FailsAfter:
+    """A backend whose ``embed`` raises from its ``n``-th call on (the first is the probe)."""
+
+    def __init__(self, n: int):
+        self._inner = FakeBackend()
+        self.name = self._inner.name
+        self.dim = self._inner.dim
+        self.calls = 0
+        self.n = n
+
+    def embed(self, texts):
+        self.calls += 1
+        if self.calls >= self.n:
+            raise RuntimeError("encoder down")
+        return self._inner.embed(texts)
+
+
+class TestFailedIndexBuildIsNeverStored:
+    """A build that dies on its second batch must not leave partial vectors anywhere."""
+
+    @staticmethod
+    def _rows(store, slug):
+        from sqlmodel import select
+
+        from researcher_profiles.store.db import ChunkVectorRow, ProfileVectorRow
+
+        pid = store.profile_id_for(slug)
+        with store.session() as s:
+            chunks = s.exec(select(ChunkVectorRow).where(ChunkVectorRow.profile_id == pid)).all()
+            cents = s.exec(select(ProfileVectorRow).where(ProfileVectorRow.profile_id == pid)).all()
+        return (
+            sorted((c.source_type, c.source_id, c.chunk_index, c.vector) for c in chunks),
+            sorted((c.kind, c.vector) for c in cents),
+        )
+
+    @pytest.fixture
+    def one_chunk_batches(self, monkeypatch):
+        import researcher_profiles.embeddings.cache as cache
+
+        monkeypatch.setattr(cache, "_BATCH", 1)
+
+    def test_refresh_keeps_the_old_complete_vectors(self, sql_store, one_chunk_batches):
+        before = self._rows(sql_store, "ada-lovelace")
+        assert before[0] and before[1]
+        with pytest.MonkeyPatch.context() as mp:
+            patch_embedding_backends(mp, _FailsAfter(3))
+            assert sql_store.refresh_vectors("ada-lovelace") is False
+        assert self._rows(sql_store, "ada-lovelace") == before
+
+    def test_ingest_reports_unindexed_and_stores_no_vectors(
+        self, empty_sql_store, tmp_path, one_chunk_batches
+    ):
+        staging = build_profile_dir(tmp_path / "st", rid="local:st-e5f607")
+        with pytest.MonkeyPatch.context() as mp:
+            patch_embedding_backends(mp, _FailsAfter(3))
+            result = empty_sql_store.commit_folder("st", ProfileFolder(staging), build_index=True)
+        assert result.indexed is False
+        assert not (staging / ".cache" / "embeddings.sqlite").exists()
+        assert self._rows(empty_sql_store, "st") == ([], [])
+
+    def test_directory_store_removes_the_partial_file(self, tmp_path, one_chunk_batches):
+        (tmp_path / "root").mkdir()
+        store = FilesystemProfileStore(tmp_path / "root")
+        staging = build_profile_dir(tmp_path / "st", rid="local:st-e5f607")
+        with pytest.MonkeyPatch.context() as mp:
+            patch_embedding_backends(mp, _FailsAfter(3))
+            result = store.commit_folder("st", ProfileFolder(staging), build_index=True)
+        assert result.indexed is False
+        assert not list((tmp_path / "root" / "st").rglob("embeddings.sqlite*"))
+
+    def test_a_healthy_ingest_still_indexes(self, empty_sql_store, tmp_path):
+        staging = build_profile_dir(tmp_path / "st", rid="local:st-e5f607")
+        result = empty_sql_store.commit_folder("st", ProfileFolder(staging), build_index=True)
+        assert result.indexed is True
+        assert self._rows(empty_sql_store, "st")[0]
+
+    def test_a_healthy_refresh_still_writes_rows(self, sql_store):
+        assert sql_store.refresh_vectors("ada-lovelace") is True
+        assert self._rows(sql_store, "ada-lovelace")[0]

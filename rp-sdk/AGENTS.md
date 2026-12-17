@@ -35,6 +35,14 @@ pip install -e ../scholarcore
 pip install -e ".[dev]"
 ```
 
+## Files of a profile
+
+A path that comes from data (a manifest, an archive, a database row, another
+server) is a `ProfilePath`. Only `ProfileFolder` (`profile/folder.py`) opens
+profile files. Never join such a path to a directory yourself, and never use a
+check plus an open. `tests/test_guardrails.py::TestProfileFilesOnDisk` fails the
+build on either. Both need Linux or macOS.
+
 ## Documentation
 
 `docs/rp-sdk/reference/python-api.md` is rendered when the site builds, by
@@ -105,6 +113,50 @@ chunks at every level, which are rank-only (`RANK_ONLY_SOURCE_TYPES`): they
 shape `blend_centroid` and the feed query, and never appear as a works row,
 a paper count, a passage, a search hit or match evidence. A replace-mode push
 keeps the live seed file (`WITHHELD_CLASSES["seed_papers"]`).
+
+`sources/not_interested_papers.jsonld` (role and write-unit kind
+`not_interested_papers`, `private` by role default) is the seeds' negative
+counterpart: papers the person marked off-topic, as `NotInterestedPaperRecord`
+(id property `entry_id`). `prof.not_interested_papers`,
+`prof.save_not_interested_papers`, `prof.add_not_interested_papers` and
+`prof.remove_not_interested_paper` mirror the seed methods, and so do the
+service functions and the `not-interested-papers` routes. What differs:
+
+- **A work is on one list at most.** Each `add_*` removes the same work (any
+  shared `work_keys.work_ids` id) from the other list in the same write, and
+  reports it in `ListedPaperChanges.moved`. So either write-unit kind can change
+  the seeds, and a host that re-embeds on one must re-embed on both. `save_*`
+  writes a list as given and checks nothing.
+- **The list never refuses.** Past `NOT_INTERESTED_PAPERS_MAX` the oldest by
+  `added_at` are dropped and reported in `evicted`.
+- **Never chunked, so never in the centroid.** `blend_centroid` averages every
+  chunk that is not a seed as the person's own work, so a chunk type for these
+  would turn a "no" into a "yes". A consumer that wants vectors embeds the title
+  and abstract itself.
+
+A replace-mode push keeps this file too.
+
+## Private documents never leave
+
+`sources/private_documents.jsonld` (role and write-unit kind
+`private_documents`, `private` by role default) holds summaries of the person's
+own unpublished work: `PrivateDocumentRecord` (id property `doc_id`, random).
+`prof.private_documents`, `prof.save_private_documents`,
+`prof.add_private_document` and `prof.remove_private_document` are the profile
+API, and `api/service.py` has the list, get, add and remove functions. There are
+no routes. Chunks are `private_document`, indexed at every level and rank-only;
+`blend_centroid` counts each document as one seed. Keep these true:
+
+- **A title or summary goes nowhere but the file and the local index.** Errors,
+  logs and audit rows name the `doc_id`. The models hide their input in errors,
+  so do not put it back with an f-string.
+- **The rules are in the models**, the cap and unique ids included, so `save_*`
+  and an upload (`_check_private_documents`) enforce them as `add_*` does.
+- **Removing one removes its text now.** `profile/private_text.py` takes it out
+  of `.cache/embeddings.sqlite` in the same call, without waiting for a build. A
+  new cache that keeps chunk text has to do the same.
+- **A rank-only chunk is never a hit.** `SqliteEmbeddingIndex.search` and
+  `FlatEmbeddingIndex.search_vector` skip them, so no caller has to remember.
 
 ## Tests
 

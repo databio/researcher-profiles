@@ -22,6 +22,8 @@ from researcher_profiles.api.hooks import Hooks
 from researcher_profiles.api.service import Service
 from researcher_profiles.store import FilesystemProfileStore
 
+from .factories import PRIVATE_TEXT, PRIVATE_TITLE, private_document
+
 SLUG = "jane-doe"
 PAPER = "doe2016example"
 
@@ -359,10 +361,102 @@ def test_a_gate_not_found_names_the_callers_ref(store):
     assert e.value.what == f"profile {rid!r} not found"
 
 
+#: The two listed-paper parts, and the service function that adds to / lists each.
+LISTED_PARTS = pytest.mark.parametrize(
+    ("part", "add", "listing"),
+    [
+        pytest.param("seed_papers", svc.add_seed_papers, svc.list_seed_papers, id="seeds"),
+        pytest.param(
+            "not_interested_papers",
+            svc.add_not_interested_papers,
+            svc.list_not_interested_papers,
+            id="not-interested",
+        ),
+    ],
+)
+
+
+class TestPrivateDocuments:
+    """Gated like every edit, hidden below their tier, and named by id alone in the audit."""
+
+    OWNER = Caller(scopes=frozenset({"user:owner", "write:private_documents"}))
+    READER = Caller(is_operator=True)
+
+    def _add(self, service, caller=OWNER, **fields):
+        given = {"title": PRIVATE_TITLE, "text": PRIVATE_TEXT, "added_via": "owner", **fields}
+        return svc.add_private_document(service, caller, SLUG, **given)
+
+    def test_add_list_get_and_remove(self, service, recorder):
+        out = self._add(service, kind="grant_application", added_via="interview")
+        [row] = svc.list_private_documents(service, self.READER, SLUG)
+        assert (row["doc_id"], row["title"], row["kind"], row["added_via"]) == (
+            out.doc_id,
+            PRIVATE_TITLE,
+            "grant_application",
+            "interview",
+        )
+        assert PRIVATE_TEXT not in row.values()
+        one = svc.get_private_document(service, self.READER, SLUG, out.doc_id)
+        assert one == {**row, "summary": PRIVATE_TEXT}
+        svc.remove_private_document(service, self.OWNER, SLUG, out.doc_id)
+        assert svc.list_private_documents(service, self.READER, SLUG) == []
+        with pytest.raises(NotFound):
+            svc.get_private_document(service, self.READER, SLUG, out.doc_id)
+        with pytest.raises(NotFound):
+            svc.remove_private_document(service, self.OWNER, SLUG, out.doc_id)
+        # The audit names the document by its id, never by what it says.
+        assert [(a, f) for _c, _s, a, f, _h in recorder.calls] == [
+            ("private_documents", [out.doc_id])
+        ] * 2
+
+    def test_needs_its_own_write_scope(self, service):
+        with pytest.raises(InsufficientScope):
+            self._add(service, Caller(scopes=frozenset({"user:owner", "write:seed_papers"})))
+
+    @pytest.mark.parametrize("tier", ["public", "limited"])
+    def test_a_reader_below_the_tier_is_told_nothing(self, service, tier):
+        out = self._add(service)
+        reader = Caller(tier=tier)
+        with pytest.raises(NotFound) as listed:
+            svc.list_private_documents(service, reader, SLUG)
+        with pytest.raises(NotFound) as got:
+            svc.get_private_document(service, reader, SLUG, out.doc_id)
+        assert out.doc_id not in str(listed.value) + str(got.value)
+
+    @pytest.mark.parametrize(
+        ("fields", "names"),
+        [
+            ({"title": " "}, "title"),
+            ({"text": PRIVATE_TEXT[:100]}, "summary"),
+            ({"text": PRIVATE_TEXT * 30}, "summary"),
+            ({"text": "%PDF-1.7 " + PRIVATE_TEXT}, "summary"),
+            ({"kind": "zyxwvutin"}, "kind"),
+        ],
+        ids=["no-title", "too-short", "too-long", "pdf", "kind"],
+    )
+    def test_a_bad_field_is_named_and_not_quoted(self, service, fields, names):
+        with pytest.raises(Invalid) as e:
+            self._add(service, **fields)
+        assert str(e.value).startswith(names)
+        assert "zyxwvutin" not in str(e.value) and "quokkazoic" not in str(e.value)
+        assert svc.list_private_documents(service, self.READER, SLUG) == []
+
+    def test_a_full_list_is_a_conflict(self, service):
+        service.store.get(SLUG).save_private_documents(
+            [private_document(f"d{i:03d}") for i in range(50)]
+        )
+        with pytest.raises(Conflict, match="full"):
+            self._add(service)
+
+
 class TestSeedPapers:
-    """Interest seeds: gated like every edit, deduped, hidden from the public by default."""
+    """Interest seeds and not-interested papers: gated like every edit, deduped, hidden
+    from the public by default."""
 
     SEED_OWNER = Caller(scopes=frozenset({"user:owner", "write:seed_papers"}))
+    LISTED_OWNER = Caller(
+        scopes=frozenset({"user:owner", "write:seed_papers", "write:not_interested_papers"})
+    )
 
     def test_add_dedupes_reports_and_records(self, service, recorder):
         jane = service.store.get(SLUG)
@@ -389,22 +483,46 @@ class TestSeedPapers:
         assert [(r["seed_id"], r["added_via"]) for r in rows] == [("W77", "interview")]
         assert len(service.store.get(SLUG).papers) == len(jane.papers)  # never a work
 
-    def test_needs_the_seed_papers_write_scope(self, service):
+    @LISTED_PARTS
+    def test_needs_the_parts_own_write_scope(self, service, part, add, listing):  # noqa: ARG002
+        """The scope for one list does not open the other."""
+        others = self.LISTED_OWNER.scopes - {f"write:{part}"}
         with pytest.raises(InsufficientScope):
-            svc.add_seed_papers(
-                service, OWNER, SLUG, [{"title": "S", "openalex_id": "W1"}], added_via="owner"
+            add(
+                service,
+                Caller(scopes=others),
+                SLUG,
+                [{"title": "S", "openalex_id": "W1"}],
+                added_via="owner",
             )
 
     def test_a_record_without_an_identifier_is_invalid(self, service):
         with pytest.raises(Invalid):
             svc.add_seed_papers(service, self.SEED_OWNER, SLUG, [{"title": "S"}], added_via="owner")
 
-    def test_the_public_cannot_list_seeds_by_default(self, service):
-        svc.add_seed_papers(
-            service, self.SEED_OWNER, SLUG, [{"title": "S", "openalex_id": "W1"}], added_via="owner"
+    @LISTED_PARTS
+    def test_the_public_cannot_list_by_default(self, service, part, add, listing):  # noqa: ARG002
+        add(
+            service,
+            self.LISTED_OWNER,
+            SLUG,
+            [{"title": "S", "openalex_id": "W1"}],
+            added_via="owner",
         )
+        assert len(listing(service, Caller(is_operator=True), SLUG)) == 1
         with pytest.raises(NotFound):
-            svc.list_seed_papers(service, Caller(), SLUG)
+            listing(service, Caller(), SLUG)
+
+    def test_a_not_interested_paper_leaves_the_seed_list_and_is_recorded(self, service, recorder):
+        record = {"title": "Changed my mind", "openalex_id": "W77"}
+        svc.add_seed_papers(service, self.LISTED_OWNER, SLUG, [record], added_via="owner")
+        out = svc.add_not_interested_papers(
+            service, self.LISTED_OWNER, SLUG, [record], added_via="feed_downvote"
+        )
+        assert (out.added, out.was_seed, out.evicted) == (["W77"], ["W77"], [])
+        assert recorder.calls[-1][2] == "not_interested_papers"
+        back = svc.add_seed_papers(service, self.LISTED_OWNER, SLUG, [record], added_via="owner")
+        assert (back.added, back.was_not_interested) == (["W77"], ["W77"])
 
     def test_remove(self, service):
         svc.add_seed_papers(

@@ -9,6 +9,7 @@ from sqlmodel import select
 
 from researcher_profiles.errors import ProfileWriteError, WriteHookError
 from researcher_profiles.profile import ResearcherProfile
+from researcher_profiles.profile.folder import ProfileFolder
 from researcher_profiles.resolve import resolve_person
 from researcher_profiles.schema import ProfileDocument
 from researcher_profiles.store import (
@@ -55,11 +56,11 @@ def _merge(store, retired, tmp_path, survivor_rid, survivor_name, survivor_slug,
     """Merge ``retired`` into the live record ``into``; ``into=None`` is a convert."""
     return store.merge_into(
         retired,
-        _stage(tmp_path, survivor_rid, survivor_name),
+        ProfileFolder(_stage(tmp_path, survivor_rid, survivor_name)),
         survivor_ref=into,
         survivor_rid=survivor_rid,
         survivor_slug=survivor_slug,
-        build_missing_index=False,
+        build_index=False,
     )
 
 
@@ -233,8 +234,8 @@ class TestRetiredRidsStayRetired:
             lambda s, tp: s.put(
                 ResearcherProfile.from_files(_stage(tp, LOCAL_L, "Mallory")), slug="fresh"
             ),
-            lambda s, tp: s.commit_directory("fresh", _stage(tp, LOCAL_L, "Mallory")),
-            lambda s, tp: s.commit_directory("lee", _stage(tp, LOCAL_M, "Mallory")),
+            lambda s, tp: s.commit_folder("fresh", ProfileFolder(_stage(tp, LOCAL_L, "Mallory"))),
+            lambda s, tp: s.commit_folder("lee", ProfileFolder(_stage(tp, LOCAL_M, "Mallory"))),
             lambda s, tp: s.create(_doc(LOCAL_L, "Mallory"), slug="fresh"),
             lambda s, tp: s.create_bundle(_doc(LOCAL_L, "Mallory"), slug="fresh"),
             lambda s, tp: s.put_document("fresh", _doc(LOCAL_L, "Mallory")),

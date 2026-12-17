@@ -1,0 +1,153 @@
+{
+  "@context": "https://profiles.databio.org/context/v1.jsonld",
+  "@id": "https://orcid.org/0000-0002-1825-0097",
+  "@type": "Person",
+  "conformsTo": "https://profiles.databio.org/context/v1.jsonld",
+  "name": "Ada Lovelace",
+  "rid": "0000-0002-1825-0097",
+  "provenance": "third_party",
+  "license": "https://creativecommons.org/licenses/by/4.0/",
+  "visibility": "public",
+  "level": "full",
+  "affiliation": "Analytical Society",
+  "field": "Mathematics",
+  "subfields": [
+    "symbolic computation",
+    "mechanical calculation"
+  ],
+  "summary": "Ada Lovelace was a mathematician who worked on Charles Babbage's Analytical Engine. Her notes describe how the engine could be programmed to compute Bernoulli numbers and argue that it manipulates general symbols, not merely numbers.",
+  "expertise": [
+    "symbolic-computation",
+    "exposition-of-machinery"
+  ],
+  "interests": [
+    "Logic, programming, and type systems"
+  ],
+  "anchor": {
+    "confidence": "high",
+    "created_at": null,
+    "disambiguation_evidence": "Synthetic fixture. The ORCID 0000-0002-1825-0097 is used here only to exercise the schema; all content is invented for testing.",
+    "sources": []
+  },
+  "paper_stats": {
+    "corresponding": 2,
+    "first": 2,
+    "last": 0,
+    "middle": 0,
+    "total": 2,
+    "unknown": 0,
+    "year_max": 1843,
+    "year_min": 1843
+  },
+  "hasPart": [
+    {
+      "@type": "Collection",
+      "name": "Works",
+      "visibility": "public",
+      "role": "works",
+      "encodingFormat": "application/ld+json",
+      "contentUrl": "sources/papers.jsonld",
+      "bytes": 1824,
+      "sha256": "f0018a5ad92f6c79aa5a66d71d0451302cc5ed8d1b2598a204c79d534992d218"
+    },
+    {
+      "@type": "Collection",
+      "name": "Interest seed papers",
+      "visibility": "private",
+      "role": "seed_papers",
+      "encodingFormat": "application/ld+json",
+      "contentUrl": "sources/seed_papers.jsonld",
+      "bytes": 833,
+      "sha256": "520ac053e8f0d07e1c060fdb30f994948ae0c6af25dc3ccf49ace1c75153f335"
+    },
+    {
+      "@type": "Collection",
+      "name": "Not-interested papers",
+      "visibility": "private",
+      "role": "not_interested_papers",
+      "encodingFormat": "application/ld+json",
+      "contentUrl": "sources/not_interested_papers.jsonld",
+      "bytes": 671,
+      "sha256": "c11f4de0697b986055ad8daf4433bd03ac501c593fa71e4445e029235a525dc7"
+    },
+    {
+      "@type": "DigitalDocument",
+      "name": "Summary: lovelace1843notes",
+      "visibility": "public",
+      "role": "paper_summary",
+      "paperId": "lovelace1843notes",
+      "encodingFormat": "text/markdown",
+      "contentUrl": "sources/summaries/lovelace1843notes.summary.md",
+      "bytes": 338,
+      "sha256": "65a43f2b7ff30a5d76f58a755c6906aacac07b24a2a527d7345f32d4ee598ace"
+    },
+    {
+      "@type": "DigitalDocument",
+      "name": "Summary: lovelace1843translation",
+      "visibility": "public",
+      "role": "paper_summary",
+      "paperId": "lovelace1843translation",
+      "encodingFormat": "text/markdown",
+      "contentUrl": "sources/summaries/lovelace1843translation.summary.md",
+      "bytes": 303,
+      "sha256": "eb460b616b056cfd7dc7c3012af6e7f8ae75da80e9544304866b6e8bbca097ee"
+    }
+  ],
+  "subjectOf": [
+    {
+      "@type": "DigitalDocument",
+      "name": "SOUL",
+      "visibility": "public",
+      "role": "soul",
+      "encodingFormat": "text/markdown",
+      "contentUrl": "personality/SOUL.md",
+      "bytes": 929,
+      "sha256": "abc57dae1791ddd903b428a173005bb981ce7fb71f48741651ca7fe9240e4077"
+    },
+    {
+      "@type": "DigitalDocument",
+      "name": "Expertise",
+      "visibility": "public",
+      "role": "expertise",
+      "encodingFormat": "text/markdown",
+      "contentUrl": "personality/expertise.md",
+      "bytes": 738,
+      "sha256": "ef51a044ee199eee11c6e475ae03b4c2ea25e3384ad62308bb58b037320f03e2"
+    }
+  ],
+  "rp:researchInterests": [
+    {
+      "@type": "ResearchInterest",
+      "assertedAt": "2026-10-01T12:00:00Z",
+      "concept": {
+        "@id": "https://openalex.org/T12797",
+        "code": "T12797",
+        "display": "History of Computing Technologies",
+        "system": "https://openalex.org/topics",
+        "version": "2026-09"
+      },
+      "evidence": {
+        "papers": [
+          "lovelace1843notes"
+        ],
+        "share": 0.5
+      },
+      "generator": "openalex-topics@2026-09",
+      "method": "inferred"
+    },
+    {
+      "@type": "ResearchInterest",
+      "assertedAt": "2026-11-02T08:30:00Z",
+      "concept": {
+        "@id": "https://openalex.org/T10126",
+        "code": "T10126",
+        "display": "Logic, programming, and type systems",
+        "system": "https://openalex.org/topics",
+        "version": "2026-09"
+      },
+      "generator": "prosopia-feed-votes",
+      "method": "inferred",
+      "weight": 0.5
+    }
+  ]
+}

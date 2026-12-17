@@ -47,6 +47,18 @@ every year or two. Every tool that resolves a code reads the same copy, so a
 stored code means the same thing everywhere even after OpenAlex changes its
 list. A code the pinned copy does not know is kept and flagged, not dropped.
 
+## MeSH headings on papers
+
+Works indexed in PubMed (MEDLINE) carry MeSH headings, and a
+[works collection](index.md#works-collection) MAY keep them in `mesh`: the bare
+descriptor id, its label as the source gave it, and whether it is a major topic
+of the work. One entry stands for one descriptor. Qualifiers (the
+"epidemiology" in "Breast Neoplasms/epidemiology") are not carried.
+
+Headings arrive weeks to months after a paper is published, so most works under
+a month old have none, and works outside MEDLINE never get any. A consumer MUST
+treat a work without headings as unknown, never as a mismatch.
+
 ## Mappings between vocabularies
 
 Mappings (for example an OpenAlex topic and a MeSH descriptor that mean the
@@ -54,9 +66,11 @@ same thing) belong beside the vocabulary files as SKOS match statements
 (`skos:exactMatch`, `skos:closeMatch`), never inside interest entries. An
 interest entry states one person's weight on one concept.
 
-A consumer MUST NOT carry a weight across a mapping, or up from a topic to its
-parent subfield, as if the person had declared it. A borrowed or rolled-up
-weight counts as inferred, and it never triggers a -1 hard exclude.
+A consumer MUST NOT carry a weight across a mapping, or along a vocabulary's
+hierarchy (from an OpenAlex topic to its subfield, or from a MeSH descriptor to
+the descriptors under it), as if the person had declared it. A borrowed or
+rolled-up weight counts as inferred, and like every inferred weight it never
+triggers a -1 hard exclude.
 
 ## Precedent
 

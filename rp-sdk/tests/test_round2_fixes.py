@@ -11,6 +11,7 @@ import pytest
 
 from researcher_profiles import ResearcherProfile
 from researcher_profiles.privacy import chunk_source_tiers
+from researcher_profiles.profile.folder import ProfileFolder
 from researcher_profiles.schema import ProfileDocument
 
 from .factories import FakeBackend, build_profile_dir, copy_fixture
@@ -292,11 +293,11 @@ def merged_x_into_y(make_sql_store, tmp_path):
         store.create(_doc(rid, slug), slug=slug)
     store.merge_into(
         "x",
-        _stage(tmp_path, Y, "y"),
+        ProfileFolder(_stage(tmp_path, Y, "y")),
         survivor_ref="y",
         survivor_rid=Y,
         survivor_slug="y",
-        build_missing_index=False,
+        build_index=False,
     )
     return store
 
@@ -308,11 +309,11 @@ class TestMergeSlugs:
         with pytest.raises(RetiredRidError):
             merged_x_into_y.merge_into(
                 "a",
-                _stage(tmp_path, B, "b"),
+                ProfileFolder(_stage(tmp_path, B, "b")),
                 survivor_ref="b",
                 survivor_rid=B,
                 survivor_slug="x",
-                build_missing_index=False,
+                build_index=False,
             )
         assert merged_x_into_y.get("x").rid == Y
         assert merged_x_into_y.get("b").rid == B
@@ -321,11 +322,11 @@ class TestMergeSlugs:
         store = merged_x_into_y
         store.merge_into(
             "a",
-            _stage(tmp_path, B, "b"),
+            ProfileFolder(_stage(tmp_path, B, "b")),
             survivor_ref="b",
             survivor_rid=B,
             survivor_slug="c",
-            build_missing_index=False,
+            build_index=False,
         )
         assert store.get("c").rid == B
         assert store.get("b").rid == B
@@ -336,20 +337,20 @@ class TestMergeSlugs:
         store = merged_x_into_y
         store.merge_into(
             "a",
-            _stage(tmp_path, B, "b"),
+            ProfileFolder(_stage(tmp_path, B, "b")),
             survivor_ref="b",
             survivor_rid=B,
             survivor_slug="c",
-            build_missing_index=False,
+            build_index=False,
         )
         store.create(_doc("local:e-eeeeee", "d"), slug="d")
         store.merge_into(
             "d",
-            _stage(tmp_path, B, "b"),
+            ProfileFolder(_stage(tmp_path, B, "b")),
             survivor_ref="c",
             survivor_rid=B,
             survivor_slug="b",
-            build_missing_index=False,
+            build_index=False,
         )
         assert store.get("b").rid == B
         assert store.get("c").rid == B

@@ -1,0 +1,313 @@
+{
+  "id": "https://openalex.org/W2917837889",
+  "doi": "https://doi.org/10.3322/caac.21262",
+  "title": "Global cancer statistics, 2012",
+  "display_name": "Global cancer statistics, 2012",
+  "publication_year": 2015,
+  "publication_date": "2015-02-04",
+  "type": "article",
+  "cited_by_count": 29695,
+  "language": "en",
+  "ids": {
+    "openalex": "https://openalex.org/W2917837889",
+    "doi": "https://doi.org/10.3322/caac.21262",
+    "mag": "2917837889",
+    "pmid": "https://pubmed.ncbi.nlm.nih.gov/25651787"
+  },
+  "primary_location": {
+    "id": "doi:10.3322/caac.21262",
+    "is_oa": true,
+    "landing_page_url": "https://doi.org/10.3322/caac.21262",
+    "pdf_url": "https://onlinelibrary.wiley.com/doi/pdfdirect/10.3322/caac.21262",
+    "source": {
+      "id": "https://openalex.org/S126094547",
+      "display_name": "CA A Cancer Journal for Clinicians",
+      "type": "journal"
+    }
+  },
+  "best_oa_location": {
+    "id": "doi:10.3322/caac.21262",
+    "is_oa": true,
+    "landing_page_url": "https://doi.org/10.3322/caac.21262",
+    "pdf_url": "https://onlinelibrary.wiley.com/doi/pdfdirect/10.3322/caac.21262",
+    "source": {
+      "id": "https://openalex.org/S126094547",
+      "display_name": "CA A Cancer Journal for Clinicians",
+      "type": "journal"
+    }
+  },
+  "locations": [
+    {
+      "id": "doi:10.3322/caac.21262",
+      "is_oa": true,
+      "landing_page_url": "https://doi.org/10.3322/caac.21262",
+      "pdf_url": "https://onlinelibrary.wiley.com/doi/pdfdirect/10.3322/caac.21262",
+      "source": {
+        "id": "https://openalex.org/S126094547",
+        "display_name": "CA A Cancer Journal for Clinicians",
+        "type": "journal"
+      }
+    },
+    {
+      "id": "pmid:25651787",
+      "is_oa": false,
+      "landing_page_url": "https://pubmed.ncbi.nlm.nih.gov/25651787",
+      "pdf_url": null,
+      "source": {
+        "id": "https://openalex.org/S4306525036",
+        "display_name": "PubMed",
+        "type": "repository"
+      }
+    }
+  ],
+  "primary_topic": {
+    "id": "https://openalex.org/T10556",
+    "display_name": "Global Cancer Incidence and Screening"
+  },
+  "topics": [
+    {
+      "id": "https://openalex.org/T10556",
+      "display_name": "Global Cancer Incidence and Screening"
+    },
+    {
+      "id": "https://openalex.org/T12103",
+      "display_name": "Cancer Risks and Factors"
+    },
+    {
+      "id": "https://openalex.org/T10552",
+      "display_name": "Colorectal Cancer Screening and Detection"
+    }
+  ],
+  "mesh": [
+    {
+      "descriptor_ui": "D001943",
+      "descriptor_name": "Breast Neoplasms",
+      "qualifier_ui": "Q000453",
+      "qualifier_name": "epidemiology",
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D002583",
+      "descriptor_name": "Uterine Cervical Neoplasms",
+      "qualifier_ui": "Q000453",
+      "qualifier_name": "epidemiology",
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D003906",
+      "descriptor_name": "Developing Countries",
+      "qualifier_ui": "Q000706",
+      "qualifier_name": "statistics & numerical data",
+      "is_major_topic": true
+    },
+    {
+      "descriptor_ui": "D005260",
+      "descriptor_name": "Female",
+      "qualifier_ui": null,
+      "qualifier_name": null,
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D006801",
+      "descriptor_name": "Humans",
+      "qualifier_ui": null,
+      "qualifier_name": null,
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D008113",
+      "descriptor_name": "Liver Neoplasms",
+      "qualifier_ui": "Q000453",
+      "qualifier_name": "epidemiology",
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D008175",
+      "descriptor_name": "Lung Neoplasms",
+      "qualifier_ui": "Q000453",
+      "qualifier_name": "epidemiology",
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D008297",
+      "descriptor_name": "Male",
+      "qualifier_ui": null,
+      "qualifier_name": null,
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D009369",
+      "descriptor_name": "Neoplasms",
+      "qualifier_ui": "Q000175",
+      "qualifier_name": "diagnosis",
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D009369",
+      "descriptor_name": "Neoplasms",
+      "qualifier_ui": "Q000209",
+      "qualifier_name": "etiology",
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D009369",
+      "descriptor_name": "Neoplasms",
+      "qualifier_ui": "Q000401",
+      "qualifier_name": "mortality",
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D009369",
+      "descriptor_name": "Neoplasms",
+      "qualifier_ui": "Q000453",
+      "qualifier_name": "epidemiology",
+      "is_major_topic": true
+    },
+    {
+      "descriptor_ui": "D009369",
+      "descriptor_name": "Neoplasms",
+      "qualifier_ui": "Q000517",
+      "qualifier_name": "prevention & control",
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D009369",
+      "descriptor_name": "Neoplasms",
+      "qualifier_ui": "Q000628",
+      "qualifier_name": "therapy",
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D011203",
+      "descriptor_name": "Poverty",
+      "qualifier_ui": null,
+      "qualifier_name": null,
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D011471",
+      "descriptor_name": "Prostatic Neoplasms",
+      "qualifier_ui": "Q000453",
+      "qualifier_name": "epidemiology",
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D012307",
+      "descriptor_name": "Risk Factors",
+      "qualifier_ui": null,
+      "qualifier_name": null,
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D012907",
+      "descriptor_name": "Smoking",
+      "qualifier_ui": "Q000009",
+      "qualifier_name": "adverse effects",
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D013274",
+      "descriptor_name": "Stomach Neoplasms",
+      "qualifier_ui": "Q000453",
+      "qualifier_name": "epidemiology",
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D014943",
+      "descriptor_name": "Global Health",
+      "qualifier_ui": null,
+      "qualifier_name": null,
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D015179",
+      "descriptor_name": "Colorectal Neoplasms",
+      "qualifier_ui": "Q000453",
+      "qualifier_name": "epidemiology",
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D015992",
+      "descriptor_name": "Body Mass Index",
+      "qualifier_ui": null,
+      "qualifier_name": null,
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D015994",
+      "descriptor_name": "Incidence",
+      "qualifier_ui": null,
+      "qualifier_name": null,
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D015995",
+      "descriptor_name": "Prevalence",
+      "qualifier_ui": null,
+      "qualifier_name": null,
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D015996",
+      "descriptor_name": "Survival Rate",
+      "qualifier_ui": null,
+      "qualifier_name": null,
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D019049",
+      "descriptor_name": "Developed Countries",
+      "qualifier_ui": "Q000706",
+      "qualifier_name": "statistics & numerical data",
+      "is_major_topic": true
+    },
+    {
+      "descriptor_ui": "D050177",
+      "descriptor_name": "Overweight",
+      "qualifier_ui": "Q000453",
+      "qualifier_name": "epidemiology",
+      "is_major_topic": false
+    },
+    {
+      "descriptor_ui": "D057185",
+      "descriptor_name": "Sedentary Behavior",
+      "qualifier_ui": null,
+      "qualifier_name": null,
+      "is_major_topic": false
+    }
+  ],
+  "referenced_works": [
+    "https://openalex.org/W70349491",
+    "https://openalex.org/W117544409",
+    "https://openalex.org/W130099911"
+  ],
+  "authorships": [
+    {
+      "author_position": "first",
+      "author": {
+        "id": "https://openalex.org/A0000001",
+        "display_name": "Jane Q Redacted",
+        "orcid": "https://orcid.org/0000-0002-0000-0001"
+      }
+    },
+    {
+      "author_position": "last",
+      "author": {
+        "id": "https://openalex.org/A0000002",
+        "display_name": "John Redacted",
+        "orcid": null
+      }
+    }
+  ],
+  "abstract_inverted_index": {
+    "A": [
+      0
+    ],
+    "redacted": [
+      1
+    ],
+    "abstract": [
+      2
+    ]
+  }
+}

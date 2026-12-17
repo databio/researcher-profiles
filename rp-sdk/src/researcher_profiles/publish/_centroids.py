@@ -11,6 +11,8 @@ from pydantic import ValidationError
 from ..errors import ProfileError
 from ..privacy import ViewerTier, effective_tiers, tier_allows
 from ..profile import ResearcherProfile
+from ..profile.folder import ProfileFolder
+from ..schema import FLAT_INDEX_URL
 from ..schema.jsonld import canonical_dumps
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -35,10 +37,10 @@ def _collect_centroid(
     ``public`` export), so a chunk the audience may not read never moves it.
     Missing or unreadable flat files are skipped with a warning.
     """
-    index_json = prof_dir / "embeddings" / "index.json"
-    if not index_json.is_file():
+    raw = ProfileFolder(prof_dir).read(FLAT_INDEX_URL)
+    if raw is None:
         return
-    tier = effective_tiers(prof.metadata).get("embeddings/index.json")
+    tier = effective_tiers(prof.metadata).get(FLAT_INDEX_URL)
     if tier is None or not tier_allows(viewer, tier):
         return
     # Lazy: ``..embeddings`` pulls numpy, which only searchable profiles need.
@@ -46,12 +48,12 @@ def _collect_centroid(
     from ..embeddings.flat import FlatEmbeddingIndex
 
     try:
-        flat = FlatEmbeddingIndex.load(prof_dir / "embeddings")
+        flat = FlatEmbeddingIndex.load(prof_dir)
         vec = flat.centroid()
     except (OSError, ValueError, KeyError, IndexNotBuiltError) as e:
         result.warnings.append(f"collection centroid skipped for {prof.slug}: {e}")
         return
-    probe = json.loads(index_json.read_text(encoding="utf-8")).get("probe")
+    probe = json.loads(raw).get("probe")
     entries.append((prof.slug, flat.backend_spec, vec, probe))
 
 

@@ -88,7 +88,8 @@ Sections, and the document fields each governs:
 Files, by manifest `role`: `works` (also the document fields
 `research_outputs` and `paper_stats`), `paper_summary`, `paper_abstract`,
 `paper_fulltext`, `grants`, `cv`, `interview`, `web`, `trials`, `citations`,
-and `other_files` (every role not named here and not infrastructure).
+`seed_papers`, `not_interested_papers`, `private_documents`, and `other_files`
+(every role not named here and not infrastructure).
 Infrastructure roles (`profile`, `context`, `agent_entry_point`, `html`,
 `embedding_index`, `embedding_index_sqlite`, `embedding_chunks`) belong to no
 part.

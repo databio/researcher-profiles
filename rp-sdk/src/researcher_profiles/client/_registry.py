@@ -22,6 +22,7 @@ from pydantic import ValidationError
 from ..env import check_retired_env_vars
 from ..errors import ProfileError
 from ..profile import ResearcherProfile
+from ..profile.folder import ProfileFolder
 from ..store.config import PROFILES_ROOT_ENV_VAR, resolve_profiles_root
 from ._http import _server_base, _split_profile_url, auth_headers
 from ._paging import iter_results
@@ -277,13 +278,13 @@ def _extract_and_swap(
     Returns ``(name, level, final_path)`` read from the staged profile. The
     staging dir is always removed.
     """
-    from ..api.upload import UploadError, extract_profile_archive
+    from ..api.upload import UploadError, unpack_archive
     from ..store.files import swap_profile_dir
 
     staging = base_root / f".install-{slug}-{uuid.uuid4().hex}"
     try:
         try:
-            extract_profile_archive(part.read_bytes(), staging)
+            unpack_archive(part.read_bytes(), ProfileFolder(staging, create=True))
         except UploadError as e:
             raise RuntimeError(f"{server}: bad archive: {e}") from e
         # Loading is lazy, so read the fields here, while the files exist.
