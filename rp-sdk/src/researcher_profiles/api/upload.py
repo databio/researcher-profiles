@@ -383,7 +383,16 @@ class _Member(tarfile.TarInfo):
 
     @classmethod
     def frombuf(cls, buf, encoding, errors):
-        member = super().frombuf(buf, encoding, errors)
+        # Older Pythons parse every header here.
+        return cls._checked(super().frombuf(buf, encoding, errors))
+
+    @classmethod
+    def _frombuf(cls, buf, encoding, errors, **kw):
+        # Newer ones (3.12.16, 3.14.11) parse every header here instead.
+        return cls._checked(super()._frombuf(buf, encoding, errors, **kw))
+
+    @classmethod
+    def _checked(cls, member):
         if member.type in cls._EXTENDED:
             if member.size > cls._MAX_EXTENDED_BYTES:
                 raise UploadError("the archive holds an oversized header")
