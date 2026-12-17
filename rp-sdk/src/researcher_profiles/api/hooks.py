@@ -53,6 +53,12 @@ never a ``Request``, so service functions can run them without HTTP.
     Extra top-level fields a host adds to a served profile record
     (``GET /profiles/{slug}``), for example its own key for the record.
     ``None``: none.
+``match_store_for(caller, vstore) -> vstore``
+    The per-caller view of the store ``/match`` ranks over, applied by
+    :func:`researcher_profiles.api.deps.get_match_store` after its checks.
+    ``None``: the store itself. A hook, not ``app.dependency_overrides``:
+    any override makes FastAPI re-read every route's dependencies on every
+    request.
 """
 
 from __future__ import annotations
@@ -127,6 +133,8 @@ class Hooks:
     resolve_ref: Optional[Callable[[Any, str, Caller], Any]] = None
     #: ``(profile) -> dict``: extra top-level fields for a served profile record.
     record_fields: Optional[Callable[[Any], dict]] = None
+    #: ``(caller, vstore) -> vstore``: the per-caller view of the match store.
+    match_store_for: Optional[Callable[[Caller, Any], Any]] = None
 
 
 __all__ = ["Declared", "Hooks", "RowAccess"]

@@ -156,6 +156,10 @@ class MatchManager:
             return []
 
         vectors = self._store.centroids
+        # Embedding the query is an outside call: hold no pooled connection meanwhile.
+        release = getattr(self._store, "release_connection", None)
+        if callable(release):
+            release()
         qvec = vectors.embed_query(text)
         roster, matrix = vectors.snapshot()
         sims = matrix @ qvec  # cosine to all, (n,)

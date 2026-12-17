@@ -65,6 +65,7 @@ module scope.
 """
 
 import hashlib
+import inspect
 import json
 import secrets
 from datetime import datetime, timezone
@@ -101,6 +102,25 @@ __all__ = [
     "get_session",
     "reset_engine",
 ]
+
+
+def _new_list() -> list:
+    """``default_factory`` for a list column.
+
+    Not ``list``: sqlmodel fills a table row's defaults in Python, and pydantic
+    reads the factory's signature for each one. ``list``'s takes about 40
+    microseconds to read; this function's is preset.
+    """
+    return []
+
+
+def _new_dict() -> dict:
+    """``default_factory`` for a dict column (see :func:`_new_list`)."""
+    return {}
+
+
+_new_list.__signature__ = _new_dict.__signature__ = inspect.Signature()  # type: ignore[attr-defined]
+
 
 #: The manifest list an artifact belongs to when nothing says otherwise.
 #: ``subjectOf`` carries the persona documents, ``hasPart`` everything else.
@@ -177,7 +197,7 @@ class ProfileRow(SQLModel, table=True):
     # the record
 
     #: The whole ``profile.jsonld`` payload. The source of truth.
-    document: dict = Field(default_factory=dict, sa_column=Column(JSON))
+    document: dict = Field(default_factory=_new_dict, sa_column=Column(JSON))
     #: See :func:`content_hash_for`.
     content_hash: str = Field(default="", index=True)
     #: Changes on every write; the content half of a profile's etag.
@@ -216,23 +236,23 @@ class ProfileRow(SQLModel, table=True):
     expertise_cites_paper_ids: Optional[bool] = None
 
     # List/object-valued projections, as portable JSON blobs.
-    subfields: list = Field(default_factory=list, sa_column=Column(JSON))
-    interests: list = Field(default_factory=list, sa_column=Column(JSON))
-    not_interests: list = Field(default_factory=list, sa_column=Column(JSON))
+    subfields: list = Field(default_factory=_new_list, sa_column=Column(JSON))
+    interests: list = Field(default_factory=_new_list, sa_column=Column(JSON))
+    not_interests: list = Field(default_factory=_new_list, sa_column=Column(JSON))
     #: The typed ``rp:researchInterests`` entries, as stored (every entry, not
     #: just the effective ones), so interests are searchable by concept code.
-    research_interests: list = Field(default_factory=list, sa_column=Column(JSON))
-    methodological_commitments: list = Field(default_factory=list, sa_column=Column(JSON))
-    recurring_positions: list = Field(default_factory=list, sa_column=Column(JSON))
-    intellectual_lineage: list = Field(default_factory=list, sa_column=Column(JSON))
-    critiques: list = Field(default_factory=list, sa_column=Column(JSON))
-    collaborators: list = Field(default_factory=list, sa_column=Column(JSON))
-    research_outputs: list = Field(default_factory=list, sa_column=Column(JSON))
-    same_as: list = Field(default_factory=list, sa_column=Column(JSON))
-    identifier: list = Field(default_factory=list, sa_column=Column(JSON))
-    training: list = Field(default_factory=list, sa_column=Column(JSON))
-    career: list = Field(default_factory=list, sa_column=Column(JSON))
-    proof: list = Field(default_factory=list, sa_column=Column(JSON))
+    research_interests: list = Field(default_factory=_new_list, sa_column=Column(JSON))
+    methodological_commitments: list = Field(default_factory=_new_list, sa_column=Column(JSON))
+    recurring_positions: list = Field(default_factory=_new_list, sa_column=Column(JSON))
+    intellectual_lineage: list = Field(default_factory=_new_list, sa_column=Column(JSON))
+    critiques: list = Field(default_factory=_new_list, sa_column=Column(JSON))
+    collaborators: list = Field(default_factory=_new_list, sa_column=Column(JSON))
+    research_outputs: list = Field(default_factory=_new_list, sa_column=Column(JSON))
+    same_as: list = Field(default_factory=_new_list, sa_column=Column(JSON))
+    identifier: list = Field(default_factory=_new_list, sa_column=Column(JSON))
+    training: list = Field(default_factory=_new_list, sa_column=Column(JSON))
+    career: list = Field(default_factory=_new_list, sa_column=Column(JSON))
+    proof: list = Field(default_factory=_new_list, sa_column=Column(JSON))
     anchor: Optional[dict] = Field(default=None, sa_column=Column(JSON))
     paper_stats: Optional[dict] = Field(default=None, sa_column=Column(JSON))
 
@@ -276,7 +296,7 @@ class ProfileRow(SQLModel, table=True):
     #: governs ``affiliation``), ``clinical``, ``site_capabilities``, and
     #: ``trials`` (the least restrictive ``trials`` part, ``None`` when there
     #: is none). A missing tier reads as ``private``.
-    list_tiers: dict = Field(default_factory=dict, sa_column=Column(JSON))
+    list_tiers: dict = Field(default_factory=_new_dict, sa_column=Column(JSON))
 
     @classmethod
     def from_document(
@@ -415,7 +435,7 @@ class PaperRow(SQLModel, table=True):
     #: from these rows reproduces the original array order.
     ordinal: int = Field(default=0, index=True)
     #: The whole ``PaperRecord``. The source of truth for this work.
-    record: dict = Field(default_factory=dict, sa_column=Column(JSON))
+    record: dict = Field(default_factory=_new_dict, sa_column=Column(JSON))
 
     paper_id: Optional[str] = Field(default=None, index=True)
     title: str = ""
@@ -488,7 +508,7 @@ class GrantRow(SQLModel, table=True):
     profile_id: int = Field(foreign_key="rp_profiles.profile_id", index=True)
     ordinal: int = Field(default=0, index=True)
     #: The whole ``GrantRecord``. The source of truth for this award.
-    record: dict = Field(default_factory=dict, sa_column=Column(JSON))
+    record: dict = Field(default_factory=_new_dict, sa_column=Column(JSON))
 
     #: ``GrantRecord.id``.
     grant_id: str = Field(index=True)
@@ -579,7 +599,7 @@ class ArtifactRow(SQLModel, table=True):
     type_: Optional[str] = None
     paper_id: Optional[str] = Field(default=None, index=True)
     visibility: str = Field(default="public", index=True)
-    derived_from: list = Field(default_factory=list, sa_column=Column(JSON))
+    derived_from: list = Field(default_factory=_new_list, sa_column=Column(JSON))
     sha256: Optional[str] = None
     #: ``ArtifactRef.bytes``; see the class docstring.
     size_bytes: Optional[int] = None
@@ -756,7 +776,7 @@ class BuildStateRow(SQLModel, table=True):
     )
     #: ``BuildState``'s own private counter. Build-local; never published.
     schema_version: int = 0
-    state: dict = Field(default_factory=dict, sa_column=Column(JSON))
+    state: dict = Field(default_factory=_new_dict, sa_column=Column(JSON))
 
 
 class RidAliasRow(SQLModel, table=True):

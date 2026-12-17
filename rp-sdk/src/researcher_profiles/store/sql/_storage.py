@@ -5,7 +5,7 @@
 import hashlib
 import json
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, Optional
 
 from pydantic import ValidationError
@@ -46,9 +46,12 @@ from ._shared import (
     SUMMARY_SUFFIX,
     _summary_id,
     artifact_rows,
+    delete_rows,
+    insert_rows,
     list_columns_for,
     render_collection,
 )
+from ._unit import UnitOfWork, current_unit, memo_for
 
 if TYPE_CHECKING:  # pragma: no cover
     from ._store import SqlProfileStore
@@ -88,6 +91,15 @@ class SqlArtifactStorage(ArtifactStorage):
         #: through this; a second connection inside a unit would deadlock
         #: against rows the unit already holds.
         self.session: Optional[Session] = None
+        #: The unit of work whose session this storage's open write unit
+        #: borrowed (see :mod:`._unit`), or ``None`` when it opened its own.
+        self._lent_by: Optional[UnitOfWork] = None
+        #: :meth:`refresh_derived` already gave the open unit's row a new token.
+        self._token_stamped = False
+        #: The unit's own ``rp_profiles`` row, held while the unit is open. A
+        #: session keeps its objects only weakly, so without this hold each
+        #: lookup in the unit would read the row from the database again.
+        self._unit_row: Optional[ProfileRow] = None
         #: Extra :class:`WriteContext` fields for the next unit this storage
         #: opens (``merge_into`` sets ``retired_profile_id``, ``retired_rid``
         #: and ``retired_slug``).
@@ -164,7 +176,12 @@ class SqlArtifactStorage(ArtifactStorage):
         return self.session
 
     def _get_row(self, s: Session) -> Optional[ProfileRow]:
-        return None if self._profile_id is None else s.get(ProfileRow, self._profile_id)
+        if self._profile_id is None:
+            return None
+        row = s.get(ProfileRow, self._profile_id)
+        if s is self.session:
+            self._unit_row = row
+        return row
 
     def _profile_row(self, s: Session) -> ProfileRow:
         row = self._get_row(s)
@@ -189,10 +206,16 @@ class SqlArtifactStorage(ArtifactStorage):
         dump, which omits them. Otherwise every identical re-push would look
         like an edit and break ``If-Match`` sync.
         """
+        memo = memo_for(self._store.engine) if self.session is None else None
+        held = None if memo is None else memo.get(("rp.doc", self._profile_id))
         try:
-            with self._read() as s:
-                row = self._get_row(s)
-                doc = dict(row.document or {}) if row is not None else {}
+            if held is not None:
+                # Read by ``get`` in this unit of work; no write since.
+                doc = dict(held)
+            else:
+                with self._read() as s:
+                    row = self._get_row(s)
+                    doc = dict(row.document or {}) if row is not None else {}
         except SQLAlchemyError:  # pragma: no cover - an unreadable predecessor is no predecessor
             return {}
         for slot in ("hasPart", "subjectOf"):
@@ -230,7 +253,8 @@ class SqlArtifactStorage(ArtifactStorage):
         row = self._profile_row(s)
         payload = dict(data)
 
-        rows = {r.content_url: r for r in artifact_rows(s, self._profile_id)}
+        ordered = artifact_rows(s, self._profile_id)
+        rows = {r.content_url: r for r in ordered}
         try:
             incoming = ProfileDocument.model_validate(payload)
         except (ValidationError, ValueError) as e:  # pragma: no cover - save_profile validated
@@ -244,18 +268,25 @@ class SqlArtifactStorage(ArtifactStorage):
                 s.add(existing)
         s.flush()
 
-        parts, subjects = self._manifest_rows(s)
-        payload["hasPart"] = [p.model_dump(mode="json") for p in parts]
-        payload["subjectOf"] = [p.model_dump(mode="json") for p in subjects]
+        # ``apply_part`` leaves the sort columns alone, so ``ordered`` is still
+        # the manifest order :meth:`_manifest_rows` would read back.
+        payload["hasPart"] = [
+            r.to_part().model_dump(mode="json") for r in ordered if r.manifest_slot != "subjectOf"
+        ]
+        payload["subjectOf"] = [
+            r.to_part().model_dump(mode="json") for r in ordered if r.manifest_slot == "subjectOf"
+        ]
         payload = json.loads(canonical_dumps(payload))
         meta = ProfileDocument.model_validate(payload)
 
         fresh = ProfileRow.from_document(
-            meta, slug=row.slug, document=payload, soul=self.artifact_text(SOUL_URL) or ""
+            meta, slug=row.slug, document=payload, soul=self._row_text(s, rows.get(SOUL_URL)) or ""
         )
+        # Not flushed here: :meth:`refresh_derived` writes the row once, with
+        # everything derived from it. Reads in the unit see it already (the
+        # unit holds this object), and any query before then flushes it.
         row.take_content(fresh)
         s.add(row)
-        s.flush()
 
     def _manifest_rows(self, s: Session) -> tuple[list[ArtifactRef], list[ArtifactRef]]:
         rows = artifact_rows(s, self._profile_id)
@@ -293,12 +324,15 @@ class SqlArtifactStorage(ArtifactStorage):
         ``rp_papers`` / ``rp_grants`` on the way out.
         """
         with self._read() as s:
-            row = self._artifact_row(s, content_url)
-            if row is None:
-                return None
-            if row.rendered:
-                return render_collection(s, self._profile_id, row)
-            return row.text
+            return self._row_text(s, self._artifact_row(s, content_url))
+
+    def _row_text(self, s: Session, row: Optional[ArtifactRow]) -> Optional[str]:
+        """:meth:`artifact_text` for a row already read on ``s``."""
+        if row is None:
+            return None
+        if row.rendered:
+            return render_collection(s, self._profile_id, row)
+        return row.text
 
     def artifact_bytes(self, content_url: str) -> Optional[bytes]:
         with self._read() as s:
@@ -435,11 +469,14 @@ class SqlArtifactStorage(ArtifactStorage):
 
     def save_papers(self, papers: list[PaperRecord]) -> None:
         s = self._require_session(PAPERS_URL)
-        for row in s.exec(select(PaperRow).where(PaperRow.profile_id == self._profile_id)).all():
-            s.delete(row)
-        s.flush()
-        for ordinal, paper in enumerate(papers):
-            s.add(PaperRow.from_record(self._profile_id, paper, ordinal=ordinal))
+        delete_rows(s, PaperRow, self._profile_id)
+        insert_rows(
+            s,
+            [
+                PaperRow.from_record(self._profile_id, paper, ordinal=ordinal)
+                for ordinal, paper in enumerate(papers)
+            ],
+        )
         self._ensure_rendered_row(s, PAPERS_URL, name="Works", role="works")
         s.flush()
 
@@ -460,11 +497,14 @@ class SqlArtifactStorage(ArtifactStorage):
 
     def save_grants(self, grants: list[GrantRecord]) -> None:
         s = self._require_session(GRANTS_URL)
-        for row in s.exec(select(GrantRow).where(GrantRow.profile_id == self._profile_id)).all():
-            s.delete(row)
-        s.flush()
-        for ordinal, grant in enumerate(grants):
-            s.add(GrantRow.from_record(self._profile_id, grant, ordinal=ordinal))
+        delete_rows(s, GrantRow, self._profile_id)
+        insert_rows(
+            s,
+            [
+                GrantRow.from_record(self._profile_id, grant, ordinal=ordinal)
+                for ordinal, grant in enumerate(grants)
+            ],
+        )
         self._ensure_rendered_row(s, GRANTS_URL, name="Grants", role="grants")
         s.flush()
 
@@ -521,17 +561,31 @@ class SqlArtifactStorage(ArtifactStorage):
         )
 
     def load_summaries(self) -> Mapping[str, str]:
+        """The summaries, keyed by paper id, with their stored bodies.
+
+        One read of the columns the keys need plus ``text``. A stored body is
+        kept, so reading every summary (a paper list) is not one query per
+        paper; a rendered row is still fetched on access.
+        """
         with self._read() as s:
             rows = s.exec(
-                select(ArtifactRow).where(ArtifactRow.profile_id == self._profile_id)
+                select(
+                    ArtifactRow.content_url,
+                    ArtifactRow.role,
+                    ArtifactRow.paper_id,
+                    ArtifactRow.rendered,
+                    ArtifactRow.text,
+                ).where(ArtifactRow.profile_id == self._profile_id)
             ).all()
-        keys: dict[str, str] = {}
+        chosen: dict[str, Any] = {}
         for row in rows:
             if row.role in SUMMARY_ROLES or row.content_url.endswith(SUMMARY_SUFFIX):
                 sid = _summary_id(row)
                 if sid:
-                    keys[sid] = row.content_url
-        return LazySummaries(keys, lambda k: self.artifact_text(keys[k]) or "")
+                    chosen[sid] = row
+        keys = {sid: row.content_url for sid, row in chosen.items()}
+        bodies = {sid: row.text or "" for sid, row in chosen.items() if not row.rendered}
+        return LazySummaries(keys, lambda k: self.artifact_text(keys[k]) or "", bodies)
 
     @staticmethod
     def _summary_url(paper_id: str) -> str:
@@ -609,7 +663,12 @@ class SqlArtifactStorage(ArtifactStorage):
         """
         self._primed_document = None
         if self.session is None:
-            self.session = Session(self._store.engine)
+            unit = current_unit(self._store.engine)
+            lent = unit.acquire() if unit is not None else None
+            if lent is not None:
+                self.session, self._lent_by = lent, unit
+            else:
+                self.session = Session(self._store.engine)
         if self.pending_row is not None:
             row, self.pending_row = self.pending_row, None
             try:
@@ -617,12 +676,12 @@ class SqlArtifactStorage(ArtifactStorage):
                 self.session.flush()
             except IntegrityError as e:
                 self.session.rollback()
-                self.session.close()
-                self.session = None
+                self._end_session()
                 raise ProfileWriteError(
                     self.locate("profile.jsonld"), f"create refused by the database: {e.orig}", e
                 ) from e
             self._profile_id = int(row.profile_id)
+            self._unit_row = row
         return WriteContext(
             profile=profile,
             slug=self._slug,
@@ -647,25 +706,34 @@ class SqlArtifactStorage(ArtifactStorage):
         row = self._get_row(s)
         if row is None:
             return
-        row.content_hash = content_hash_for(row.document or {}, self.artifact_text(SOUL_URL) or "")
-        for name, value in list_columns_for(s, int(row.profile_id), row.document or {}).items():
+        # Every other write in the unit flushed as it went. When this row is
+        # the only change still pending, the reads below (child tables only)
+        # need not flush it, so the row is written once, with its new token.
+        only_row = not s.new and not s.deleted and all(o is row for o in s.dirty)
+        with s.no_autoflush if only_row else nullcontext():
+            soul = self.artifact_text(SOUL_URL) or ""
+            columns = list_columns_for(s, int(row.profile_id), row.document or {})
+        row.content_hash = content_hash_for(row.document or {}, soul)
+        for name, value in columns.items():
             setattr(row, name, value)
+        row.content_token = new_content_token()
+        self._token_stamped = True
         s.add(row)
         s.flush()
 
     def commit(self, ctx: WriteContext) -> None:  # noqa: ARG002
         if self.session is None:  # pragma: no cover
             return
-        # Every write unit commits here, including those that skip refresh_derived.
-        row = self._get_row(self.session)
-        if row is not None:
-            row.content_token = new_content_token()
-            self.session.add(row)
+        # Every write unit gets a new token: here, unless refresh_derived gave it one.
+        if not self._token_stamped:
+            row = self._get_row(self.session)
+            if row is not None:
+                row.content_token = new_content_token()
+                self.session.add(row)
         try:
             self.session.commit()
         finally:
-            self.session.close()
-            self.session = None
+            self._end_session()
 
     def rollback(self, ctx: WriteContext) -> None:  # noqa: ARG002
         """A real rollback: nothing this unit wrote survives."""
@@ -674,8 +742,19 @@ class SqlArtifactStorage(ArtifactStorage):
         try:
             self.session.rollback()
         finally:
-            self.session.close()
-            self.session = None
+            self._end_session()
+
+    def _end_session(self) -> None:
+        """Close the unit's session, or hand a borrowed one back to its unit of work."""
+        s, unit = self.session, self._lent_by
+        self.session, self._lent_by, self._unit_row = None, None, None
+        self._token_stamped = False
+        if s is None:
+            return
+        if unit is not None:
+            unit.release(s)
+        else:
+            s.close()
 
     # ------------------------------------------------------------------
     # Capabilities that need a directory

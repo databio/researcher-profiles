@@ -1,5 +1,6 @@
 """``SqlProfileStore``: a :class:`~researcher_profiles.store.ProfileStore` over an engine."""
 
+import dataclasses
 import json
 import logging
 import weakref
@@ -9,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 from pydantic import ValidationError
-from sqlalchemy import func, or_
+from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
@@ -52,10 +53,13 @@ from ._shared import (
     _is_memory_sqlite,
     _is_text,
     artifact_rows,
+    delete_rows,
+    insert_rows,
     list_columns_for,
     render_collection,
 )
 from ._storage import SqlArtifactStorage
+from ._unit import memo_for, release_connection, session_for, unit_of_work
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import numpy as np
@@ -66,6 +70,9 @@ logger = logging.getLogger(__name__)
 
 #: Ids per ``IN (...)`` clause; keeps every backend under its bound-parameter limit.
 _IN_CHUNK = 500
+
+#: A memo miss, told apart from a remembered ``None``.
+_MISSING = object()
 
 #: What a ``ref`` may be: a slug (or a retired slug), a rid (or a retired rid),
 #: an integer ``profile_id`` (the record key), or ``"#<profile_id>"``.
@@ -83,12 +90,28 @@ def _as_profile_id(ref: Any) -> Optional[int]:
     return None
 
 
+#: The :class:`ListRow` columns, in :data:`LIST_ROW_FIELDS` order.
+_LIST_COLUMNS = [getattr(ProfileRow, name) for name in LIST_ROW_FIELDS]
+
+
 def _list_row(values: Any) -> ListRow:
     """A :class:`ListRow` from one selected row of :data:`LIST_ROW_FIELDS`."""
     row = dict(zip(LIST_ROW_FIELDS, values))
     # A row the backfill has not reached yet: every tier missing (private).
     row["list_tiers"] = dict(row.get("list_tiers") or {})
     return ListRow(**row)
+
+
+def _remember_list_row(memo: dict, ref: Ref, found: Any) -> None:
+    """Remember one selected :data:`LIST_ROW_FIELDS` row under ``ref`` and its ``profile_id``."""
+    for key in {ref, int(found.profile_id)}:
+        memo[("rp.key", key)] = found
+        memo[("rp.list_row", key)] = _list_row(found)
+
+
+def _copy_row(row: ListRow) -> ListRow:
+    """A copy of a remembered :class:`ListRow`, so no caller changes another's."""
+    return dataclasses.replace(row, list_tiers=dict(row.list_tiers))
 
 
 class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
@@ -177,8 +200,23 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
 
     @contextmanager
     def session(self) -> Iterator[Session]:
-        with Session(self.engine) as s:
+        """A session for one call: the open unit of work's, else a new one."""
+        with session_for(self.engine) as s:
             yield s
+
+    def unit_of_work(self):
+        """Run a block of calls on this store as one unit of work (one session).
+
+        See :func:`~researcher_profiles.store.sql._unit.unit_of_work`.
+        """
+        return unit_of_work(self.engine)
+
+    def release_connection(self) -> None:
+        """Give the open unit's connection back to the pool before slow outside work.
+
+        See :func:`~researcher_profiles.store.sql._unit.release_connection`.
+        """
+        release_connection(self.engine)
 
     # --- lookup -------------------------------------------------------------
 
@@ -243,34 +281,99 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         """:meth:`_row_for`, raising :class:`ProfileNotFoundError` on a miss."""
         row = self._row_for(s, ref)
         if row is None:
-            profile_id = _as_profile_id(ref)
-            tried = (
-                f"no rp_profiles row with profile_id={profile_id}"
-                if profile_id is not None
-                else (
-                    f"no rp_profiles row with slug={ref!r}, no retired slug {ref!r}, "
-                    f"and no profile whose rid is {ref!r}"
-                    if self.one_profile_per_rid
-                    else f"no rp_profiles row with slug={ref!r}, and no retired slug {ref!r}"
-                )
-            )
-            raise ProfileNotFoundError(f"nothing in {self.url} matches {ref!r}: {tried}")
+            raise self._not_found(ref)
         return row
+
+    def _not_found(self, ref: Ref) -> ProfileNotFoundError:
+        """The miss :meth:`_require_row` and :meth:`_require_key` raise."""
+        profile_id = _as_profile_id(ref)
+        tried = (
+            f"no rp_profiles row with profile_id={profile_id}"
+            if profile_id is not None
+            else (
+                f"no rp_profiles row with slug={ref!r}, no retired slug {ref!r}, "
+                f"and no profile whose rid is {ref!r}"
+                if self.one_profile_per_rid
+                else f"no rp_profiles row with slug={ref!r}, and no retired slug {ref!r}"
+            )
+        )
+        return ProfileNotFoundError(f"nothing in {self.url} matches {ref!r}: {tried}")
+
+    def _resolve(self, s: Session, ref: Ref, columns: list[Any]) -> Any:
+        """:meth:`_row_for`'s answer as a row of ``columns`` (two or more), or ``None``.
+
+        The same lookups in the same order, selecting only ``columns``: a
+        lookup that needs a key or a list column never reads the document.
+        """
+        profile_id = _as_profile_id(ref)
+        if profile_id is not None:
+            return s.exec(select(*columns).where(ProfileRow.profile_id == profile_id)).first()
+        if not isinstance(ref, str) or not ref:
+            return None
+        found = s.exec(select(*columns).where(ProfileRow.slug == ref)).first()
+        if found is None:
+            alias = s.get(SlugAliasRow, ref)
+            if alias is not None:
+                found = s.exec(
+                    select(*columns).where(ProfileRow.profile_id == alias.profile_id)
+                ).first()
+        if found is not None or not self.one_profile_per_rid:
+            return found
+        target = self._rid_successor(s, ref) or ref
+        return s.exec(select(*columns).where(ProfileRow.rid == target)).first()
+
+    def _key_for(self, s: Session, ref: Ref, *extra: Any) -> Any:
+        """``(profile_id, slug, *extra)`` of the record ``ref`` names, or ``None``.
+
+        ``(profile_id, slug)`` alone is remembered for the open unit of work.
+        There it reads the whole :class:`ListRow` in the same ``SELECT`` and
+        remembers that too, since a request that resolves a ref usually lists
+        or checks the record next (:meth:`row_for`).
+        """
+        memo = None if extra else memo_for(self.engine)
+        if memo is None:
+            return self._resolve(s, ref, [ProfileRow.profile_id, ProfileRow.slug, *extra])
+        found = memo.get(("rp.key", ref))
+        if found is None:
+            found = self._resolve(s, ref, _LIST_COLUMNS)
+            if found is not None:
+                _remember_list_row(memo, ref, found)
+        return found
+
+    def _require_key(self, s: Session, ref: Ref, *extra: Any) -> Any:
+        """:meth:`_key_for`, raising :class:`ProfileNotFoundError` on a miss."""
+        found = self._key_for(s, ref, *extra)
+        if found is None:
+            raise self._not_found(ref)
+        return found
 
     def profile_id_for(self, ref: Ref) -> int:
         """The ``profile_id`` of the record ``ref`` names."""
         with self.session() as s:
-            return int(self._require_row(s, ref).profile_id)
+            return int(self._require_key(s, ref).profile_id)
 
     @staticmethod
     def _rid_successor(s: Session, rid: str) -> Optional[str]:
-        """The successor of a retired rid, or ``None`` (a live rid wins)."""
+        """The successor of a retired rid, or ``None`` (a live rid wins).
+
+        Remembered for the open unit of work, misses included: most rids were
+        never retired.
+        """
+        memo = memo_for(s.get_bind().engine)
+        if memo is not None:
+            found = memo.get(("rp.successor", rid), _MISSING)
+            if found is not _MISSING:
+                return found
+        successor = None
         alias = s.get(RidAliasRow, rid)
-        if alias is None:
-            return None
-        if s.exec(select(ProfileRow.profile_id).where(ProfileRow.rid == rid)).first() is not None:
-            return None
-        return alias.successor_rid
+        if (
+            alias is not None
+            and s.exec(select(ProfileRow.profile_id).where(ProfileRow.rid == rid)).first() is None
+        ):
+            successor = alias.successor_rid
+        if memo is not None:
+            memo[("rp.successor", rid)] = successor
+        return successor
 
     @staticmethod
     def _refuse_retired(s: Session, rid: Optional[str], slug: Optional[str]) -> None:
@@ -336,12 +439,12 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
 
     def exists(self, ref: Ref) -> bool:
         with self.session() as s:
-            return self._row_for(s, ref) is not None
+            return self._key_for(s, ref) is not None
 
     def resolve_slug(self, ref: Ref) -> str:
         """Map a ref (a slug, a rid, either retired, or a ``profile_id``) to the live slug."""
         with self.session() as s:
-            return self._require_row(s, ref).slug
+            return self._require_key(s, ref).slug
 
     def write_lookup_index(self) -> None:
         """``None``: no directory. :meth:`profiles_about` answers the same question."""
@@ -392,34 +495,21 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
     def row_for(self, ref: Ref) -> ListRow:
         """See :meth:`~researcher_profiles.store.ProfileStore.row_for`.
 
-        Resolves ``ref`` as :meth:`_row_for` does, selecting ids only, then
-        one :meth:`list_rows` read: never the document.
+        Resolves ``ref`` as :meth:`_row_for` does, selecting exactly the
+        :class:`ListRow` columns: one ``SELECT`` for a live slug or a
+        ``profile_id``, never the document.
         """
+        memo = memo_for(self.engine)
+        held = None if memo is None else memo.get(("rp.list_row", ref))
+        if held is not None:
+            return _copy_row(held)
         with self.session() as s:
-            profile_id = self._ref_profile_id(s, ref)
-        rows = self.list_rows(profile_ids=[profile_id]) if profile_id is not None else []
-        if not rows:
+            found = self._resolve(s, ref, _LIST_COLUMNS)
+        if found is None:
             raise ProfileNotFoundError(f"nothing in {self.url} matches {ref!r}")
-        return rows[0]
-
-    def _ref_profile_id(self, s: Session, ref: Ref) -> Optional[int]:
-        """:meth:`_row_for`'s resolution, reading only key columns."""
-        profile_id = _as_profile_id(ref)
-        if profile_id is not None:
-            return profile_id
-        if not isinstance(ref, str) or not ref:
-            return None
-        found = s.exec(select(ProfileRow.profile_id).where(ProfileRow.slug == ref)).first()
-        if found is not None:
-            return int(found)
-        alias = s.get(SlugAliasRow, ref)
-        if alias is not None:
-            return int(alias.profile_id)
-        if not self.one_profile_per_rid:
-            return None
-        target = self._rid_successor(s, ref) or ref
-        found = s.exec(select(ProfileRow.profile_id).where(ProfileRow.rid == target)).first()
-        return None if found is None else int(found)
+        if memo is not None:
+            _remember_list_row(memo, ref, found)
+        return _list_row(found)
 
     def _rid_targets(self, s: Session, rids: Iterable[str]) -> set[str]:
         """The rids whose records ``rids`` name: a live rid as is, a retired one
@@ -468,16 +558,33 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         return done
 
     def get(self, ref: Ref, *, eager: bool = False) -> ResearcherProfile:
-        """Load one profile, backed by a :class:`SqlArtifactStorage` over its rows."""
-        with self.session() as s:
-            row = self._require_row(s, ref)
-            return self._profile_from_row(row, eager=eager)
+        """Load one profile, backed by a :class:`SqlArtifactStorage` over its rows.
+
+        Inside a unit of work the row is read once per ref; each call still
+        gets a profile object of its own.
+        """
+        memo = memo_for(self.engine)
+        found = None if memo is None else memo.get(("rp.row", ref))
+        if found is None:
+            with self.session() as s:
+                row = self._require_row(s, ref)
+                found = (int(row.profile_id), row.slug, row.rid, row.document)
+            if memo is not None:
+                memo[("rp.row", ref)] = found
+        profile_id, slug, rid, document = found
+        if memo is not None:
+            # What ``load_persisted_document`` compares a new document against.
+            memo[("rp.doc", profile_id)] = document
+        return self._profile_from(profile_id, slug, rid, document, eager=eager)
 
     def _profile_from_row(self, row: ProfileRow, *, eager: bool = False) -> ResearcherProfile:
         """A profile over ``row``, primed with the document already read."""
-        storage = SqlArtifactStorage(
-            self, int(row.profile_id), slug=row.slug, rid=row.rid, document=row.document
-        )
+        return self._profile_from(int(row.profile_id), row.slug, row.rid, row.document, eager=eager)
+
+    def _profile_from(
+        self, profile_id: int, slug: str, rid: str, document: Any, *, eager: bool = False
+    ) -> ResearcherProfile:
+        storage = SqlArtifactStorage(self, profile_id, slug=slug, rid=rid, document=document)
         return self._admit(ResearcherProfile(storage, eager=eager))
 
     def get_many(self, profile_ids: Iterable[int]) -> dict[int, ResearcherProfile]:
@@ -611,19 +718,26 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
             profile_id = int(fresh.profile_id)
         s.flush()
 
-        for ordinal, paper in enumerate(profile.papers):
-            s.add(PaperRow.from_record(profile_id, paper, ordinal=ordinal))
-        for ordinal, grant in enumerate(profile.grants):
-            s.add(GrantRow.from_record(profile_id, grant, ordinal=ordinal))
-        for ordinal, topic in enumerate(meta.expertise):
-            s.add(ExpertiseTopicRow(profile_id=profile_id, ordinal=ordinal, topic=topic))
+        # The child rows, one INSERT per table (nothing reads their keys back).
+        children: list[Any] = [
+            PaperRow.from_record(profile_id, paper, ordinal=ordinal)
+            for ordinal, paper in enumerate(profile.papers)
+        ]
+        children += [
+            GrantRow.from_record(profile_id, grant, ordinal=ordinal)
+            for ordinal, grant in enumerate(profile.grants)
+        ]
+        children += [
+            ExpertiseTopicRow(profile_id=profile_id, ordinal=ordinal, topic=topic)
+            for ordinal, topic in enumerate(meta.expertise)
+        ]
 
         seen: set[str] = set()
         for slot, part, ordinal in parts:
             if part.content_url in seen:
                 continue
             seen.add(part.content_url)
-            s.add(
+            children.append(
                 self._artifact_row(
                     profile_id, part, slot, ordinal, profile.storage, include_binary=include_binary
                 )
@@ -631,7 +745,7 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
 
         state = profile.build_state
         if state is not None and (state.papers or state.build.completed_phases):
-            s.add(
+            children.append(
                 BuildStateRow(
                     profile_id=profile_id,
                     schema_version=int(state.schema_version),
@@ -640,9 +754,8 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
             )
 
         # Vectors: shredded into queryable rows; see ``_vectors``.
-        for vector_row in _vectors.shred_profile(profile_id, profile):
-            s.add(vector_row)
-        s.flush()
+        children += list(_vectors.shred_profile(profile_id, profile))
+        insert_rows(s, children)
 
         # The list columns count the child rows just written.
         target = live if live is not None else fresh
@@ -1205,9 +1318,7 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
             ProfileVectorRow,
             BuildStateRow,
         ):
-            for row in s.exec(select(model).where(model.profile_id == profile_id)).all():
-                s.delete(row)
-        s.flush()
+            delete_rows(s, model, profile_id)
 
     # --- the manifest ---------------------------------------------------------
 
@@ -1217,7 +1328,7 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         The row-based twin of ``build_manifest``.
         """
         with self.session() as s:
-            rows = artifact_rows(s, int(self._require_row(s, ref).profile_id))
+            rows = artifact_rows(s, int(self._require_key(s, ref).profile_id))
         parts = [r.to_part() for r in rows if r.manifest_slot != "subjectOf"]
         subjects = [r.to_part() for r in rows if r.manifest_slot == "subjectOf"]
         return parts, subjects
@@ -1236,7 +1347,7 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
     def has_vector_index(self, ref: Ref) -> bool:
         """Whether ``ref`` has chunk vectors. A ``LIMIT 1``, never a fetch."""
         with self.session() as s:
-            row = self._row_for(s, ref)
+            row = self._key_for(s, ref)
             return row is not None and _vectors.has_vectors(s, int(row.profile_id))
 
     def vector_index(self, ref: Ref) -> "VectorIndex":
@@ -1247,7 +1358,7 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         single read implementation behind all backends.
         """
         with self.session() as s:
-            payload = _vectors.flat_bytes(s, int(self._require_row(s, ref).profile_id))
+            payload = _vectors.flat_bytes(s, int(self._require_key(s, ref).profile_id))
         if payload is None:
             from ...embeddings._sqlite import IndexNotBuiltError
 
@@ -1268,7 +1379,7 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         spec section 6), while the chunk rows are the public subset.
         """
         with self.session() as s:
-            profile_id = int(self._require_row(s, ref).profile_id)
+            profile_id = int(self._require_key(s, ref).profile_id)
             vec = _vectors.centroid(s, profile_id)
         if vec is None:
             return self.vector_index(profile_id).centroid()
@@ -1363,30 +1474,44 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
             return canonical_dumps(row.document or {}).encode("utf-8")
 
     def held_artifacts(self, ref: Ref) -> dict[str, int | None]:
-        """One ``SELECT`` over the ``rp_artifacts`` rows that hold a body.
+        """One ``SELECT`` over the ``rp_artifacts`` rows that hold a body (two for a slug).
 
         A rendered collection always has one (it is regenerated on the way
         out); any other row needs a ``text`` or ``data`` body. The size is the
         row's ``size_bytes``, else the stored body's length.
         """
+        columns = (
+            ArtifactRow.content_url,
+            ArtifactRow.size_bytes,
+            func.length(ArtifactRow.text),
+            func.length(ArtifactRow.data),
+        )
+        holds_body = or_(
+            ArtifactRow.rendered == True,  # noqa: E712 - SQL expression
+            ArtifactRow.text.is_not(None),
+            ArtifactRow.data.is_not(None),
+        )
+        profile_id = _as_profile_id(ref)
         with self.session() as s:
-            profile_id = int(self._require_row(s, ref).profile_id)
-            rows = s.exec(
-                select(
-                    ArtifactRow.content_url,
-                    ArtifactRow.size_bytes,
-                    func.length(ArtifactRow.text),
-                    func.length(ArtifactRow.data),
-                )
-                .where(ArtifactRow.profile_id == profile_id)
-                .where(
-                    or_(
-                        ArtifactRow.rendered == True,  # noqa: E712 - SQL expression
-                        ArtifactRow.text.is_not(None),
-                        ArtifactRow.data.is_not(None),
+            if profile_id is None:
+                profile_id = int(self._require_key(s, ref).profile_id)
+                rows = s.exec(
+                    select(*columns).where(ArtifactRow.profile_id == profile_id).where(holds_body)
+                ).all()
+            else:
+                # A record key needs no lookup. The join to the profile row
+                # still tells a missing record (no row) from an empty one.
+                found = s.exec(
+                    select(ProfileRow.profile_id, *columns)
+                    .outerjoin(
+                        ArtifactRow,
+                        and_(ArtifactRow.profile_id == ProfileRow.profile_id, holds_body),
                     )
-                )
-            ).all()
+                    .where(ProfileRow.profile_id == profile_id)
+                ).all()
+                if not found:
+                    raise self._not_found(ref)
+                rows = [r[1:] for r in found if r[1] is not None]
         return {
             url: size if size is not None else (n_text or n_data)
             for url, size, n_text, n_data in rows
@@ -1399,7 +1524,7 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         A ``rendered`` collection is regenerated from the tables.
         """
         with self.session() as s:
-            profile_id = int(self._require_row(s, ref).profile_id)
+            profile_id = int(self._require_key(s, ref).profile_id)
             row = s.exec(
                 select(ArtifactRow)
                 .where(ArtifactRow.profile_id == profile_id)
@@ -1428,7 +1553,7 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
     def content_hash(self, ref: Ref) -> str:
         """The stored ``content_hash`` column, not a recompute."""
         with self.session() as s:
-            row = self._require_row(s, ref)
+            row = self._require_key(s, ref, ProfileRow.content_hash)
             profile_id = int(row.profile_id)
             if row.content_hash:
                 return row.content_hash

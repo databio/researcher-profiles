@@ -59,7 +59,8 @@ class SizeIndex:
         md = prof.metadata
         self.explain = explain_tiers(md)
         try:
-            held = store.held_artifacts(ref)
+            # The record key, when the profile has one, needs no slug lookup.
+            held = store.held_artifacts(getattr(prof, "profile_id", None) or ref)
         # Boundary: a store that cannot list its bodies; trust the manifest.
         except Exception:  # pragma: no cover - every shipped store answers
             held = None

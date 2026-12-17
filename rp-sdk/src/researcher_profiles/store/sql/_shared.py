@@ -6,6 +6,8 @@ The package leaf: imports nothing from its siblings, to avoid a cycle.
 from typing import Any, Optional
 
 from pydantic import ValidationError
+from sqlalchemy import delete, insert
+from sqlalchemy import inspect as sa_inspect
 from sqlmodel import Session, select
 
 from ...schema.jsonld import canonical_dumps
@@ -63,6 +65,34 @@ def artifact_rows(s: Session, profile_id: int) -> list[ArtifactRow]:
             .order_by(ArtifactRow.manifest_slot, ArtifactRow.ordinal, ArtifactRow.content_url)
         ).all()
     )
+
+
+def insert_rows(s: Session, rows: list[Any]) -> None:
+    """INSERT child ``rows`` in one statement per model, not one per row.
+
+    For rows whose generated keys nothing reads back. A flush has to fetch
+    each new key, and on SQLite it does that one INSERT at a time. Each row
+    sends what a flush would: every column attribute it holds, less a key
+    still ``None`` (the database generates it).
+    """
+    batches: dict[type, list[dict[str, Any]]] = {}
+    for row in rows:
+        mapper = sa_inspect(type(row))
+        held = row.__dict__
+        values = {
+            attr.key: held[attr.key]
+            for attr in mapper.column_attrs
+            if attr.key in held
+            and not (held[attr.key] is None and any(c.primary_key for c in attr.columns))
+        }
+        batches.setdefault(type(row), []).append(values)
+    for model, values in batches.items():
+        s.execute(insert(model), values)
+
+
+def delete_rows(s: Session, model: Any, profile_id: int) -> None:
+    """DELETE every ``model`` row of one profile in one statement."""
+    s.execute(delete(model).where(model.profile_id == profile_id))
 
 
 def render_collection(s: Session, profile_id: int, art: ArtifactRow) -> Optional[str]:

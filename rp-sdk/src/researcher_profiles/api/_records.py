@@ -123,14 +123,15 @@ def profile_record(
     sizes: Optional[SizeIndex] = None,
 ) -> ProfileRecord:
     """One profile as ``view`` shows it to ``viewer``, with ``proofs`` attached."""
-    resolved = store.resolve_slug(prof.slug)
+    # One slim row gives the live slug, the stored counts (never every paper
+    # and summary body just to count them) and the stored content hash.
+    row = store.row_for(getattr(prof, "profile_id", None) or prof.slug)
+    resolved = row.slug
     sizes = sizes or SizeIndex(prof, viewer, store, resolved)
     data = metadata_payload_dict(prof, viewer, proofs=proofs)
     for key in _MANIFEST_KEYS:
         data.pop(key, None)
     hidden = [f for f in _withheld_fields(prof, viewer) if f in data or f in _RECORD_PLAIN]
-    # The stored counts: never every paper and summary body just to count them.
-    row = store.row_for(getattr(prof, "profile_id", None) or resolved)
     counts = {"paper_count": row.paper_count, "summary_count": row.summary_count}
 
     if view == "full":
@@ -164,7 +165,7 @@ def profile_record(
     record = ProfileRecord(
         slug=resolved,
         rid=getattr(prof, "rid", None),
-        content_hash=_content_hash(store, resolved),
+        content_hash=row.content_hash or _content_hash(store, resolved),
         view=view,
         fields=fields,
         parts=ProfileParts(

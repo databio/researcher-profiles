@@ -12,6 +12,8 @@ from typing import Any, Optional
 from urllib.parse import quote
 
 from fastapi import FastAPI, Response
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import MutableHeaders
 from starlette.routing import Match, Mount
 
 # Import the package eagerly so a serving process pays the optional-extra
@@ -156,19 +158,9 @@ def create_app(
             "Do not expose this port publicly."
         )
 
-    @app.middleware("http")
-    async def _stamp_viewer_tier(request, call_next):
-        """Report the tier every projected response was computed against.
-
-        ``X-RP-Viewer-Tier`` lets a client check what it was shown as without
-        parsing the body. Set from ``request.state`` (``deps.get_viewer_tier``),
-        so refusals carry it too and a route that resolved no tier claims none.
-        """
-        response = await call_next(request)
-        tier = getattr(request.state, "viewer_tier", None)
-        if tier:
-            response.headers["X-RP-Viewer-Tier"] = str(tier)
-        return response
+    app.add_middleware(_ViewerTierMiddleware)
+    if callable(getattr(store, "unit_of_work", None)):
+        app.add_middleware(_UnitOfWorkMiddleware, store=store)
 
     @app.get("/livez")
     async def livez() -> dict[str, str]:
@@ -205,6 +197,72 @@ def create_app(
     app.include_router(v1_public_router)
     _serve_artifacts_beside_the_document(app)
     return app
+
+
+class _ViewerTierMiddleware:
+    """Report the tier every projected response was computed against.
+
+    ``X-RP-Viewer-Tier`` lets a client check what it was shown as without
+    parsing the body. Set from ``request.state`` (``deps.get_viewer_tier``),
+    so refusals carry it too and a route that resolved no tier claims none.
+
+    Plain ASGI, not ``BaseHTTPMiddleware``, which adds an extra task and a
+    body stream to every request.
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_tier(message):
+            if message["type"] == "http.response.start":
+                tier = scope.get("state", {}).get("viewer_tier")
+                if tier:
+                    MutableHeaders(scope=message)["X-RP-Viewer-Tier"] = str(tier)
+            await send(message)
+
+        await self.app(scope, receive, send_with_tier)
+
+
+class _UnitOfWorkMiddleware:
+    """One unit of work per request, on a store that offers one.
+
+    The store calls a route makes take turns on one database session instead
+    of each opening its own (``SqlProfileStore.unit_of_work``); a host's own
+    data code on the same engine can join it. Sharing stops when the response
+    starts, so a streamed body, or a task that runs after the response, opens
+    its own sessions as before.
+    """
+
+    def __init__(self, app, store) -> None:
+        self.app = app
+        self.store = store
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        with self.store.unit_of_work() as unit:
+
+            async def send_and_stop_sharing(message):
+                if message["type"] == "http.response.start" and not unit.closed:
+                    if unit.holds_connection:
+                        # Closing ends a transaction: database I/O, off the event loop.
+                        await run_in_threadpool(unit.close)
+                    else:
+                        unit.close()
+                await send(message)
+
+            try:
+                await self.app(scope, receive, send_and_stop_sharing)
+            finally:
+                # A request that failed before its response: still off the event loop.
+                if not unit.closed and unit.holds_connection:
+                    await run_in_threadpool(unit.close)
 
 
 # ``/api/v1/profiles/{slug}/<artifact>``: a GET under a profile.

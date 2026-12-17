@@ -14,7 +14,11 @@ paths go through ``ArtifactStorage`` rather than a directory.
     ``WriteContext.session`` is the ``Session``), so a pre-commit hook can stay
     consistent with the write.
 
-Modules: ``_store`` -> ``_storage`` / ``_vectors`` -> ``_shared`` (the leaf).
+:func:`unit_of_work`
+    Runs a block of store calls (one request, one command) on one session.
+    :func:`session_for` lets a host's own data code on the same engine join it.
+
+Modules: ``_store`` -> ``_storage`` / ``_vectors`` -> ``_shared`` and ``_unit`` (the leaves).
 
 Requires the ``sql`` extra. A :class:`~researcher_profiles.store.VectorStore`;
 see :mod:`._vectors`.
@@ -26,8 +30,22 @@ directory). Each raises ``CapabilityUnavailableError``; export with
 
 from ._storage import SqlArtifactStorage
 from ._store import SqlProfileStore
+from ._unit import (
+    UnitOfWork,
+    current_unit,
+    memo_for,
+    release_connection,
+    session_for,
+    unit_of_work,
+)
 
 __all__ = [
     "SqlProfileStore",
     "SqlArtifactStorage",
+    "UnitOfWork",
+    "current_unit",
+    "memo_for",
+    "release_connection",
+    "session_for",
+    "unit_of_work",
 ]

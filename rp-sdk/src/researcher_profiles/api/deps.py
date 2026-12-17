@@ -232,7 +232,8 @@ def get_match_store(request: Request):
     Raises a 503, not a 500, when the extras are missing, the store cannot
     serve vectors, or profiles exist but none is indexed (an empty ranking
     would read as "nobody matched"). Also refreshes the ``rid <-> slug``
-    lookup index for shell callers.
+    lookup index for shell callers. A host's ``hooks.match_store_for`` then
+    wraps the store for this caller.
     """
     try:
         from ..store._analytics import require_vector_store
@@ -285,7 +286,8 @@ def get_match_store(request: Request):
         )
 
     store.write_lookup_index()
-    return vstore
+    hook = request.app.state.hooks.match_store_for
+    return vstore if hook is None else hook(get_caller(request), vstore)
 
 
 def materialize_store_to_tempdir(request: Request, store: ProfileStore):

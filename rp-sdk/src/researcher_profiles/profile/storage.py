@@ -27,7 +27,7 @@ import json
 import os
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn, Optional
 
 from pydantic import ValidationError
 
@@ -81,13 +81,19 @@ class LazySummaries(Mapping[str, str]):
 
     ``keys`` is snapshotted (sorted) at construction; ``fetch(key)`` is called
     at most once per key, on first access, and the body cached. Unknown keys
-    raise :class:`KeyError` without calling ``fetch``.
+    raise :class:`KeyError` without calling ``fetch``. ``bodies`` are ones the
+    backend already read with the keys: ``fetch`` is never called for them.
     """
 
-    def __init__(self, keys: Iterable[str], fetch: Callable[[str], str]):
+    def __init__(
+        self,
+        keys: Iterable[str],
+        fetch: Callable[[str], str],
+        bodies: Optional[Mapping[str, str]] = None,
+    ):
         self._keys = sorted(keys)
         self._fetch = fetch
-        self._cache: dict[str, str] = {}
+        self._cache: dict[str, str] = dict(bodies or {})
 
     def __iter__(self) -> Iterator[str]:
         return iter(self._keys)

@@ -389,7 +389,10 @@ def _cmd_db(args: argparse.Namespace) -> int:
         print(f"rp db: unknown subcommand {args.db_cmd!r}", file=sys.stderr)
         return EXIT_USAGE
     # Handlers print which database they acted on: never with its password.
-    return handler(SqlProfileStore(url), redact_database_url(url), args)
+    store = SqlProfileStore(url)
+    # One command, one unit of work: its calls share one session.
+    with store.unit_of_work():
+        return handler(store, redact_database_url(url), args)
 
 
 COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {

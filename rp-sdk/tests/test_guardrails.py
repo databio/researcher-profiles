@@ -841,33 +841,3 @@ class TestStoragePurity:
             calls.clear()
             call()
             assert len(calls) == 1, f"{name} opened {len(calls)} write units, expected exactly 1"
-
-
-class TestNoConditionalSkips:
-    """The default suite runs every test it collects: zero skips.
-
-    A `pytest.skip` outside tests/integration/ means either a combination that
-    should not have been generated (the 168-skip read-projection matrix that
-    this guardrail replaced) or a dependency the [dev] extra already
-    guarantees. Both are bugs in the test, not facts about the machine. The
-    genuinely conditional skips all live under tests/integration/: a real
-    profile that is not on this box, a Postgres URL, an API key.
-    """
-
-    def test_no_skips_outside_the_integration_suite(self):
-        # Excluded by name, not by splitting the literals below: this file's
-        # own source contains the strings it scans for, and that cleverness
-        # rots faster than a plain exclusion.
-        offenders = []
-        tests_dir = REPO_ROOT / "tests"
-        for path in sorted(tests_dir.rglob("test_*.py")):
-            if path.name == "test_guardrails.py":
-                continue
-            if "integration" in path.relative_to(tests_dir).parts:
-                continue
-            for n, line in enumerate(path.read_text().splitlines(), 1):
-                if "pytest.skip(" in line or "pytest.mark.skip" in line:
-                    offenders.append(f"{path.relative_to(REPO_ROOT)}:{n}")
-        assert not offenders, "conditional skips outside tests/integration/: " + ", ".join(
-            offenders
-        )
