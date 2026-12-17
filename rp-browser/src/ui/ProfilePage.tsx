@@ -223,17 +223,12 @@ export function ProfilePage({ url: urlProp, activeTab, onTabChange }: ProfilePag
   return (
     <div>
       <div className="profile-chrome">
+        <span className="profile-chrome__label">Data file, for apps and AI tools:</span>
         <span className="profile-chrome__origin">
-          <Copyable value={url ? documentUrl(url) : ref} title="Copy profile URL">
+          <Copyable value={url ? documentUrl(url) : ref} title="Copy the data file's address">
             {url ? documentUrl(url) : ref}
           </Copyable>
         </span>
-        <button
-          className="btn btn--ghost"
-          onClick={() => navigate({ page: "validate", url: url || ref })}
-        >
-          Validate this profile
-        </button>
       </div>
       {loading && <p>Loading profile...</p>}
       {error && <p className="text-danger">{error}</p>}
@@ -311,7 +306,22 @@ export function ProfilePage({ url: urlProp, activeTab, onTabChange }: ProfilePag
             {resolvedActive === "embeddings" && (
               <EmbeddingsPanel loading={embLoading} error={embError} data={emb} />
             )}
-            {resolvedActive === "files" && <FilesPanel files={files} />}
+            {resolvedActive === "files" && (
+              <>
+                <FilesPanel files={files} />
+                <p className="profile-format-check">
+                  <span className="text-subtle text-sm">
+                    Check that these files follow the researcher profile format. It changes nothing.
+                  </span>
+                  <button
+                    className="btn btn--ghost"
+                    onClick={() => navigate({ page: "validate", url: url || ref })}
+                  >
+                    Check the format
+                  </button>
+                </p>
+              </>
+            )}
             {extraTabs.find((t) => t.id === resolvedActive)?.render(tabCtx)}
           </div>
         </div>

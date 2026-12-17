@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `PATCH /profiles/{slug}/metadata` accepts `expertise_narrative`, which replaces `personality/expertise.md` (part `expertise`), so an owner can correct a built narrative like the SOUL.
 - `GET /health` is replaced by `GET /livez` and `GET /readyz`; the body no longer shows the store location or a count.
 - `GET /collection.json` MAY link the centroids of its cards (`artifacts`, `backend_spec`, `dim`), served at `GET /collection/embeddings/index.json` and the blob it names. A profile the caller may not see MUST NOT have a row.
 - A server MAY serve `GET /collection/topics.json`, the static site's topics index, over the caller's cards. A profile whose research interests the caller may not read MUST NOT be listed.

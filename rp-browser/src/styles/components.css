@@ -53,6 +53,11 @@
   max-width: 1200px;
   margin: 0 auto;
   overflow-y: auto;
+  /* Auto margins stop a flex item stretching, so on a phone (a column) the
+     page grew to its widest line and scrolled sideways. */
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 @media (max-width: 768px) {
@@ -1028,11 +1033,26 @@
   margin-bottom: var(--space-2);
 }
 
+.profile-chrome__label {
+  flex: 0 0 auto;
+  font-size: var(--font-size-sm);
+  color: var(--rp-color-fg);
+}
+
 .profile-chrome__origin {
   font-size: var(--font-size-sm);
   color: var(--rp-color-muted);
   min-width: 0;
   overflow: hidden;
+}
+
+/* The format check, at the foot of the Files tab. */
+.profile-format-check {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  margin-top: var(--space-4);
 }
 
 .profile-similar {

@@ -175,6 +175,16 @@ class TestRecordEdit:
         svc.edit_metadata(service, OWNER, SLUG, {"field": "G", "soul": "# s\n"})
         assert [c[2] for c in recorder.calls] == ["metadata", "soul"]
 
+    def test_the_expertise_narrative_is_its_own_action(self, service, recorder):
+        patch = {"expertise_narrative": "# e\n"}
+        with pytest.raises(InsufficientScope):
+            svc.edit_metadata(service, OWNER, SLUG, patch)
+        owner = Caller(scopes=OWNER.scopes | {"write:expertise_narrative"})
+        result = svc.edit_metadata(service, owner, SLUG, patch)
+        assert result.updated == ["expertise_narrative"]
+        assert [c[2] for c in recorder.calls] == ["expertise_narrative"]
+        assert service.store.get(SLUG).expertise == "# e\n"
+
     def test_work_edits_record(self, service, recorder):
         svc.add_work(service, OWNER, SLUG, {"paper_id": "x2026", "name": "X"})
         svc.edit_work(service, OWNER, SLUG, "x2026", {"doi": "10.1/x"})

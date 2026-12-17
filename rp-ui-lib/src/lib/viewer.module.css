@@ -232,6 +232,96 @@
   border-top: 1px dashed var(--rp-border);
 }
 
+/* The paper list: a compact table, one thin rule between papers. */
+.paperTableWrap {
+  overflow-x: auto;
+}
+
+.paperTable {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.paperTable th {
+  text-align: left;
+  padding: 0.25rem 0.5rem;
+  border-bottom: 1px solid var(--rp-border);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--rp-muted);
+  white-space: nowrap;
+}
+
+.paperTable td {
+  padding: 0.45rem 0.5rem;
+  border-bottom: 1px solid var(--rp-border);
+  vertical-align: top;
+}
+
+.paperTable tbody tr:last-child td,
+.paperTable tbody tr.paperOpen td {
+  border-bottom: none;
+}
+
+.paperTable .paperTitle {
+  display: block;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.paperTable .paperMeta {
+  display: block;
+  margin: 0.1rem 0 0;
+  font-size: 0.82rem;
+}
+
+.paperYearCol {
+  width: 3.5rem;
+  color: var(--rp-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.paperLinksCol {
+  width: 1%;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.paperLinksCol .paperActions {
+  justify-content: flex-end;
+}
+
+.paperSummaryRow td {
+  padding-top: 0;
+}
+
+.paperSummaryRow .paperSummary {
+  margin-top: 0;
+}
+
+.sortBtn {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+th[aria-sort] .sortBtn {
+  color: var(--rp-fg);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
 .empty {
   color: var(--rp-muted);
   font-style: italic;

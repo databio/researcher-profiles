@@ -705,7 +705,7 @@ profile. They require owner-level authorization. A server MAY satisfy that with
 an operator bearer token, a signed-in person's session, or an app or account
 key whose [parts table](authentication.md#per-part-access) holds `write` on
 every part the edit touches: each metadata field's part, `soul` for the SOUL,
-`works` for a works edit. A key missing one gets `403` with the
+`expertise` for the expertise narrative, `works` for a works edit. A key missing one gets `403` with the
 [`insufficient_access` body](authentication.md#insufficient-access). A metadata
 field no part covers, and every visibility change, is
 [not delegable](authentication.md#acts-no-app-or-key-may-hold): `403` with
@@ -717,8 +717,10 @@ Patch owner-editable metadata fields.
 
 **Editable fields:** `name`, `affiliation`, `job_title`, `field`, `subfields`,
 `summary`, `expertise` (the label list), `interests`, `not_interests`,
-`research_interests`, `training`, `career`, `same_as`, and `soul` (replaces
-`personality/SOUL.md` in the same write; part `soul`). A patch to `interests`
+`research_interests`, `training`, `career`, `same_as`, `soul` (replaces
+`personality/SOUL.md` in the same write; part `soul`), and
+`expertise_narrative` (replaces `personality/expertise.md` in the same write;
+part `expertise`). A patch to `interests`
 or `not_interests` is recorded as declared `research_interests` entries.
 
 A key outside this set returns `400`. Fields like `rid`, `provenance`,

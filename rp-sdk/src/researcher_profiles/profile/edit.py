@@ -2,8 +2,10 @@
 
 An owner may edit every content field of the profile document, including
 every field the build AI writes, so they can correct what a model guessed
-without a rebuild. Only :data:`LOCKED_METADATA_FIELDS` is off limits.
-``personality/expertise.md`` cites paper ids, so no edit route reaches it.
+without a rebuild. Only :data:`LOCKED_METADATA_FIELDS` is off limits. The two
+narratives are files, not fields: ``personality/SOUL.md`` (:meth:`EditManager.set_soul`)
+and ``personality/expertise.md`` (:meth:`EditManager.set_expertise_narrative`),
+which a build writes from the papers and the owner may correct like any guess.
 
 Every mutation applies the patch to a copy and round-trips it through
 :class:`~researcher_profiles.schema.ProfileDocument` before anything is
@@ -397,6 +399,19 @@ class EditManager:
             self._profile.save_soul(soul)
         except ProfileWriteError as e:
             raise EditError(f"soul could not be saved: {e}") from e
+
+    def set_expertise_narrative(self, text: str) -> None:
+        """Replace the expertise narrative (``personality/expertise.md``).
+
+        A build writes it from the papers and may cite paper ids in it; the
+        owner's text is kept as written.
+        """
+        if not isinstance(text, str):
+            raise EditError("expertise_narrative must be a string")
+        try:
+            self._profile.save_expertise(text)
+        except ProfileWriteError as e:
+            raise EditError(f"expertise narrative could not be saved: {e}") from e
 
     def patch_work(self, paper_id: str, patch: dict[str, Any]) -> PaperRecord:
         """Patch one record in ``sources/papers.jsonld`` and persist the corpus.

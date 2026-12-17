@@ -1089,12 +1089,14 @@ def edit_metadata(
     *,
     base_hash: Optional[str] = None,
 ) -> EditResult:
-    """Patch owner-editable metadata, the narrative (``soul``) included.
+    """Patch owner-editable metadata, the two narratives included.
 
-    Only the fields in ``patch`` change. ``soul`` replaces the narrative in the
-    same write unit, so the edit is atomic and ``content_hash`` moves once. A
-    stale ``base_hash`` is ``Conflict(kind="profile")``; a patch that would
-    produce an invalid document is ``Invalid`` and changes nothing.
+    Only the fields in ``patch`` change. ``soul`` replaces ``SOUL.md`` and
+    ``expertise_narrative`` replaces ``expertise.md`` in the same write unit, so
+    the edit is atomic and ``content_hash`` moves once. Each narrative is its
+    own write action (``soul``, ``expertise_narrative``) for the write-scope
+    hook. A stale ``base_hash`` is ``Conflict(kind="profile")``; a patch that
+    would produce an invalid document is ``Invalid`` and changes nothing.
     """
     store = service.store
     prof = _load_for_edit(service, caller, ref)
@@ -1103,27 +1105,28 @@ def edit_metadata(
     # an edit; ``base_hash`` is the concurrency token.
     patch.pop("slug", None)
     patch.pop("base_hash", None)
-    has_soul = "soul" in patch
-    soul = patch.pop("soul", None)
+    # The narratives are files, not document fields: (action, text) each.
+    narratives = [(key, patch.pop(key)) for key in _NARRATIVES if key in patch]
     _check_base_hash(store, prof.slug, base_hash)
     actions: list[tuple[str, list[str]]] = []
-    if patch or not has_soul:
+    if patch or not narratives:
         actions.append(("metadata", sorted(patch)))
-    if has_soul:
-        actions.append(("soul", []))
+    actions.extend((key, []) for key, _ in narratives)
     for action, fields in actions:
         _write_scope(
             service, caller, prof, action, {"fields": fields} if action == "metadata" else {}
         )
     try:
-        # One write unit when both halves change, so the edit is atomic and the
-        # hooks run once. The unit is named for the narrative, the half a hook
-        # that cares about embedded or overridable text must not miss.
-        with prof.write_unit("soul") if (patch and has_soul) else nullcontext():
+        # One write unit when more than one half changes, so the edit is atomic
+        # and the hooks run once. The unit is named for a narrative, the half a
+        # hook that cares about embedded or overridable text must not miss.
+        unit = _NARRATIVES[narratives[0][0]] if narratives else None
+        with prof.write_unit(unit) if unit and len(actions) > 1 else nullcontext():
             if patch:
                 prof.edit.patch_metadata(patch)
-            if has_soul:
-                prof.edit.set_soul(soul if soul is not None else "")
+            for key, text in narratives:
+                setter = prof.edit.set_soul if key == "soul" else prof.edit.set_expertise_narrative
+                setter(text if text is not None else "")
     except EditError as e:
         raise Invalid(str(e)) from e
     resolved = prof.slug
@@ -1134,9 +1137,14 @@ def edit_metadata(
     return EditResult(
         slug=resolved,
         rid=getattr(prof, "rid", None),
-        updated=sorted([*patch.keys(), *(["soul"] if has_soul else [])]),
+        updated=sorted([*patch.keys(), *(key for key, _ in narratives)]),
         content_hash=new_hash,
     )
+
+
+#: The narrative keys of a metadata patch, each with the write-unit kind it
+#: saves under (the kind an embedding refresh watches).
+_NARRATIVES: dict[str, str] = {"soul": "soul", "expertise_narrative": "expertise"}
 
 
 def edit_work(

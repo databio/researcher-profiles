@@ -563,6 +563,10 @@ class MetadataPatch(_APIModel):
     #: The "how I think" narrative (``personality/SOUL.md``), markdown. Replaces
     #: the whole narrative in the same write as the other fields.
     soul: Optional[str] = None
+    #: The expertise narrative (``personality/expertise.md``), markdown. A
+    #: build writes it from the papers; the owner may correct it. Replaces the
+    #: whole narrative in the same write as the other fields.
+    expertise_narrative: Optional[str] = None
     #: Optimistic concurrency: the ``content_hash`` this edit was composed
     #: against. Omitted, the patch is last-writer-wins; supplied and stale, the
     #: patch is a 409 carrying the current hash.

@@ -12,18 +12,10 @@ export type LoadSummary = (paperId: string) => Promise<string>;
 export type FullTextHref = (paperId: string) => string | null;
 
 /**
- * One paper, with "Summary" (lazy, via `loadSummary`), "Full text" (via
- * `fullTextHref`), and "Publisher" links, each shown only when its target exists.
+ * A paper's summary, fetched once on first open via `loadSummary`.
+ * `canExpand` is false when there is no summary to fetch.
  */
-export function PaperRow({
-  paper,
-  loadSummary,
-  fullTextHref,
-}: {
-  paper: PaperEntry;
-  loadSummary?: LoadSummary;
-  fullTextHref?: FullTextHref;
-}) {
+export function usePaperSummary(paper: PaperEntry, loadSummary?: LoadSummary) {
   const [expanded, setExpanded] = useState(false);
   const [summary, setSummary] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -52,9 +44,87 @@ export function PaperRow({
     }
   }
 
+  return { expanded, summary, loading, error, canExpand, toggle };
+}
+
+/** "Summary · Full text · Publisher", each only when its target exists. */
+export function PaperLinks({
+  paper,
+  fullTextHref,
+  state,
+  className,
+}: {
+  paper: PaperEntry;
+  fullTextHref?: FullTextHref;
+  state: ReturnType<typeof usePaperSummary>;
+  className?: string;
+}) {
+  const { canExpand, toggle, loading, expanded } = state;
   const internalFullText =
     paper.paper_id && fullTextHref ? fullTextHref(paper.paper_id) : null;
+  return (
+    <div className={className ?? styles.paperActions}>
+      {canExpand && (
+        <button
+          className={styles.linkBtn}
+          onClick={toggle}
+          disabled={loading}
+          aria-expanded={expanded}
+        >
+          {loading ? "Loading…" : expanded ? "Hide summary" : "Summary"}
+        </button>
+      )}
+      {internalFullText && (
+        <a
+          className={styles.link}
+          href={internalFullText}
+          target="_blank"
+          rel="noreferrer"
+          title="The profile's copy of the full text"
+        >
+          Full text
+        </a>
+      )}
+      {paper.full_text_link && (
+        <a
+          className={styles.link}
+          href={paper.full_text_link}
+          target="_blank"
+          rel="noreferrer"
+          title={paper.full_text_link}
+        >
+          Publisher
+        </a>
+      )}
+    </div>
+  );
+}
 
+/** A paper's summary once opened, or why it could not be loaded. */
+export function PaperSummary({ state }: { state: ReturnType<typeof usePaperSummary> }) {
+  const { expanded, summary, error } = state;
+  if (!expanded || !(summary || error)) return null;
+  return (
+    <div className={styles.paperSummary}>
+      {error ? <span className={styles.empty}>{error}</span> : <Markdown source={summary} />}
+    </div>
+  );
+}
+
+/**
+ * One paper on its own, as a card: used where a single paper is shown (a
+ * change in the history). A list of papers is a table (`PapersList`).
+ */
+export function PaperRow({
+  paper,
+  loadSummary,
+  fullTextHref,
+}: {
+  paper: PaperEntry;
+  loadSummary?: LoadSummary;
+  fullTextHref?: FullTextHref;
+}) {
+  const state = usePaperSummary(paper, loadSummary);
   const metaLine = [paper.first_author, paper.journal, paper.year]
     .filter((x) => x !== null && x !== undefined && x !== "")
     .join(" · ");
@@ -66,50 +136,9 @@ export function PaperRow({
           <p className={styles.paperTitle}>{paper.title}</p>
           {metaLine && <p className={styles.paperMeta}>{metaLine}</p>}
         </div>
-        <div className={styles.paperActions}>
-          {canExpand && (
-            <button
-              className={styles.linkBtn}
-              onClick={toggle}
-              disabled={loading}
-              aria-expanded={expanded}
-            >
-              {loading ? "Loading…" : expanded ? "Hide summary" : "Summary"}
-            </button>
-          )}
-          {internalFullText && (
-            <a
-              className={styles.link}
-              href={internalFullText}
-              target="_blank"
-              rel="noreferrer"
-              title="The profile's copy of the full text"
-            >
-              Full text
-            </a>
-          )}
-          {paper.full_text_link && (
-            <a
-              className={styles.link}
-              href={paper.full_text_link}
-              target="_blank"
-              rel="noreferrer"
-              title={paper.full_text_link}
-            >
-              Publisher
-            </a>
-          )}
-        </div>
+        <PaperLinks paper={paper} fullTextHref={fullTextHref} state={state} />
       </div>
-      {expanded && (summary || error) && (
-        <div className={styles.paperSummary}>
-          {error ? (
-            <span className={styles.empty}>{error}</span>
-          ) : (
-            <Markdown source={summary} />
-          )}
-        </div>
-      )}
+      <PaperSummary state={state} />
     </div>
   );
 }
