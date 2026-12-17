@@ -92,6 +92,7 @@ _MISSING = object()
 _PROFILE_BY_SLUG = select(ProfileRow).where(ProfileRow.slug == bindparam("slug"))
 _PROFILE_BY_RID = select(ProfileRow).where(ProfileRow.rid == bindparam("rid"))
 _PROFILE_ID_BY_RID = select(ProfileRow.profile_id).where(ProfileRow.rid == bindparam("rid"))
+_PROFILE_ID_BY_SLUG = select(ProfileRow.profile_id).where(ProfileRow.slug == bindparam("slug"))
 
 #: ``(by profile_id, by slug, by rid)`` SELECTs per column list (:func:`_resolve_statements`).
 _RESOLVE_STATEMENTS: dict[tuple[int, ...], tuple[Any, Any, Any]] = {}
@@ -134,6 +135,9 @@ def _as_profile_id(ref: Any) -> Optional[int]:
 
 #: The :class:`ListRow` columns, in :data:`LIST_ROW_FIELDS` order.
 _LIST_COLUMNS = [getattr(ProfileRow, name) for name in LIST_ROW_FIELDS]
+
+#: What :meth:`SqlProfileStore.get` builds a profile from.
+_GET_COLUMNS = [ProfileRow.profile_id, ProfileRow.slug, ProfileRow.rid, ProfileRow.document]
 
 
 def _list_row(values: Any) -> ListRow:
@@ -428,8 +432,7 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
             alias = s.get(SlugAliasRow, slug)
             if (
                 alias is not None
-                and s.exec(select(ProfileRow.profile_id).where(ProfileRow.slug == slug)).first()
-                is None
+                and s.exec(_PROFILE_ID_BY_SLUG, params={"slug": slug}).first() is None
             ):
                 target = s.get(ProfileRow, alias.profile_id)
                 if target is None:
@@ -605,7 +608,11 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         found = None if memo is None else memo.get(("rp.row", ref))
         if found is None:
             with self.session() as s:
-                row = self._require_row(s, ref)
+                # The four values, not the row as an object: the call's session
+                # holds no row yet, so the values are what the row would hold.
+                row = self._resolve(s, ref, _GET_COLUMNS)
+                if row is None:
+                    raise self._not_found(ref)
                 found = (int(row.profile_id), row.slug, row.rid, row.document)
             if memo is not None:
                 memo[("rp.row", ref)] = found
@@ -1110,7 +1117,7 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         rid = document.rid
         with self.session() as s:
             self._refuse_retired(s, rid, slug)
-            if s.exec(select(ProfileRow.profile_id).where(ProfileRow.slug == slug)).first():
+            if s.exec(_PROFILE_ID_BY_SLUG, params={"slug": slug}).first():
                 raise ProfileWriteError(
                     self.url,
                     f"cannot create {slug!r}: a profile with that slug already exists in this store",

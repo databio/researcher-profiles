@@ -45,6 +45,8 @@ from ..db import (
     new_content_token,
 )
 from ._shared import (
+    _GRANT_RECORDS,
+    _PAPER_RECORDS,
     SUMMARY_ROLES,
     _summary_id,
     artifact_rows,
@@ -60,6 +62,41 @@ if TYPE_CHECKING:  # pragma: no cover
 
 #: One artifact row, prebuilt: building a SELECT costs more than running it.
 _ARTIFACT_ROW = select(ArtifactRow).where(
+    ArtifactRow.profile_id == bindparam("profile_id"),
+    ArtifactRow.content_url == bindparam("content_url"),
+)
+#: The document column alone (:meth:`SqlArtifactStorage._stored_document`).
+_DOCUMENT = select(ProfileRow.profile_id, ProfileRow.document).where(
+    ProfileRow.profile_id == bindparam("profile_id")
+)
+#: :meth:`SqlArtifactStorage.held`'s read: every row that holds a body.
+_HELD = (
+    select(
+        ArtifactRow.content_url,
+        ArtifactRow.size_bytes,
+        func.length(ArtifactRow.text),
+        func.length(ArtifactRow.data),
+    )
+    .where(ArtifactRow.profile_id == bindparam("profile_id"))
+    .where(
+        or_(
+            ArtifactRow.rendered == True,  # noqa: E712 - SQL expression
+            ArtifactRow.text.is_not(None),
+            ArtifactRow.data.is_not(None),
+        )
+    )
+)
+#: :meth:`SqlArtifactStorage.load_summaries`'s read.
+_SUMMARY_ROWS = select(
+    ArtifactRow.content_url,
+    ArtifactRow.role,
+    ArtifactRow.paper_id,
+    ArtifactRow.rendered,
+    ArtifactRow.text,
+).where(ArtifactRow.profile_id == bindparam("profile_id"))
+#: What :meth:`SqlArtifactStorage.artifact_text` needs of the row, without
+#: loading it as an object.
+_ARTIFACT_BODY = select(ArtifactRow.rendered, ArtifactRow.text).where(
     ArtifactRow.profile_id == bindparam("profile_id"),
     ArtifactRow.content_url == bindparam("content_url"),
 )
@@ -191,6 +228,25 @@ class SqlArtifactStorage(ArtifactStorage):
             self._unit_row = row
         return row
 
+    def _stored_document(self, s: Session, *, required: bool = False) -> Any:
+        """The row's ``document`` column, read on a session of the call's own.
+
+        That session holds no row yet, so the column is what the row would
+        hold, without loading it as an object. ``None`` when there is no row,
+        unless ``required``, which raises as :meth:`_profile_row` does.
+        """
+        found = None
+        if self._profile_id is not None:
+            found = s.exec(_DOCUMENT, params={"profile_id": self._profile_id}).first()
+        if found is None:
+            if required:
+                raise ProfileLoadError(
+                    self.locate("profile.jsonld"),
+                    f"no rp_profiles row with profile_id={self._profile_id!r}",
+                )
+            return None
+        return found.document
+
     def _profile_row(self, s: Session) -> ProfileRow:
         row = self._get_row(s)
         if row is None:
@@ -222,8 +278,11 @@ class SqlArtifactStorage(ArtifactStorage):
                 doc = dict(held)
             else:
                 with self._read() as s:
-                    row = self._get_row(s)
-                    doc = dict(row.document or {}) if row is not None else {}
+                    if s is self.session:
+                        row = self._get_row(s)
+                        doc = dict(row.document or {}) if row is not None else {}
+                    else:
+                        doc = dict(self._stored_document(s) or {})
         except SQLAlchemyError:  # pragma: no cover - an unreadable predecessor is no predecessor
             return {}
         for slot in ("hasPart", "subjectOf"):
@@ -235,10 +294,12 @@ class SqlArtifactStorage(ArtifactStorage):
         primed, self._primed_document = self._primed_document, None
         if primed is not None and self.session is None:
             data = primed
+        elif self.session is not None:
+            data = self._profile_row(self.session).document or {}
         else:
             with self._read() as s:
-                row = self._profile_row(s)
-                data = row.document or {}
+                found = self._stored_document(s, required=True)
+            data = found or {}
         try:
             return ProfileDocument.model_validate(data)
         except (ValidationError, ValueError) as e:
@@ -334,22 +395,7 @@ class SqlArtifactStorage(ArtifactStorage):
         row's ``size_bytes``, else the stored body's length.
         """
         with self._read() as s:
-            rows = s.exec(
-                select(
-                    ArtifactRow.content_url,
-                    ArtifactRow.size_bytes,
-                    func.length(ArtifactRow.text),
-                    func.length(ArtifactRow.data),
-                )
-                .where(ArtifactRow.profile_id == self._profile_id)
-                .where(
-                    or_(
-                        ArtifactRow.rendered == True,  # noqa: E712 - SQL expression
-                        ArtifactRow.text.is_not(None),
-                        ArtifactRow.data.is_not(None),
-                    )
-                )
-            ).all()
+            rows = s.exec(_HELD, params={"profile_id": self._profile_id}).all()
         return {
             ProfilePath(url): size if size is not None else (n_text or n_data)
             for url, size, n_text, n_data in rows
@@ -362,7 +408,14 @@ class SqlArtifactStorage(ArtifactStorage):
         ``rp_papers`` / ``rp_grants`` on the way out.
         """
         with self._read() as s:
-            return self._row_text(s, self._artifact_row(s, content_url))
+            found = s.exec(
+                _ARTIFACT_BODY, params={"profile_id": self._profile_id, "content_url": content_url}
+            ).first()
+            if found is None:
+                return None
+            if found.rendered:
+                return self._row_text(s, self._artifact_row(s, content_url))
+            return found.text
 
     def _row_text(self, s: Session, row: Optional[ArtifactRow]) -> Optional[str]:
         """:meth:`artifact_text` for a row already read on ``s``."""
@@ -492,14 +545,7 @@ class SqlArtifactStorage(ArtifactStorage):
 
     def load_papers(self) -> list[PaperRecord]:
         with self._read() as s:
-            records = [
-                r.record
-                for r in s.exec(
-                    select(PaperRow)
-                    .where(PaperRow.profile_id == self._profile_id)
-                    .order_by(PaperRow.ordinal)
-                ).all()
-            ]
+            records = list(s.exec(_PAPER_RECORDS, params={"profile_id": self._profile_id}).all())
         try:
             return [PaperRecord.model_validate(r) for r in records]
         except (ValidationError, ValueError) as e:
@@ -520,14 +566,7 @@ class SqlArtifactStorage(ArtifactStorage):
 
     def load_grants(self) -> list[GrantRecord]:
         with self._read() as s:
-            records = [
-                r.record
-                for r in s.exec(
-                    select(GrantRow)
-                    .where(GrantRow.profile_id == self._profile_id)
-                    .order_by(GrantRow.ordinal)
-                ).all()
-            ]
+            records = list(s.exec(_GRANT_RECORDS, params={"profile_id": self._profile_id}).all())
         try:
             return [GrantRecord.model_validate(r) for r in records]
         except (ValidationError, ValueError) as e:
@@ -608,15 +647,7 @@ class SqlArtifactStorage(ArtifactStorage):
         paper; a rendered row is still fetched on access.
         """
         with self._read() as s:
-            rows = s.exec(
-                select(
-                    ArtifactRow.content_url,
-                    ArtifactRow.role,
-                    ArtifactRow.paper_id,
-                    ArtifactRow.rendered,
-                    ArtifactRow.text,
-                ).where(ArtifactRow.profile_id == self._profile_id)
-            ).all()
+            rows = s.exec(_SUMMARY_ROWS, params={"profile_id": self._profile_id}).all()
         chosen: dict[str, Any] = {}
         for row in rows:
             if row.role in SUMMARY_ROLES or row.content_url.endswith(SUMMARY_SUFFIX):

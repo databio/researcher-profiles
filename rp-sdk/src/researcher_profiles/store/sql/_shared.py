@@ -58,6 +58,18 @@ _ARTIFACT_ROWS = (
     .order_by(ArtifactRow.manifest_slot, ArtifactRow.ordinal, ArtifactRow.content_url)
 )
 _PAPER_IDS = select(PaperRow.paper_id).where(PaperRow.profile_id == bindparam("profile_id"))
+#: The stored records in order: a collection is read for its records alone, and
+#: never needs its rows as objects.
+_PAPER_RECORDS = (
+    select(PaperRow.record)
+    .where(PaperRow.profile_id == bindparam("profile_id"))
+    .order_by(PaperRow.ordinal)
+)
+_GRANT_RECORDS = (
+    select(GrantRow.record)
+    .where(GrantRow.profile_id == bindparam("profile_id"))
+    .order_by(GrantRow.ordinal)
+)
 _ARTIFACT_ADDRESSES = select(ArtifactRow.content_url, ArtifactRow.role, ArtifactRow.paper_id).where(
     ArtifactRow.profile_id == bindparam("profile_id")
 )
@@ -100,19 +112,9 @@ def render_collection(s: Session, profile_id: int, art: ArtifactRow) -> Optional
     """Re-render ``papers.jsonld`` / ``grants.jsonld`` from the tables."""
     envelope = dict(art.envelope or {})
     if art.content_url == PAPERS_URL:
-        records = [
-            r.record
-            for r in s.exec(
-                select(PaperRow).where(PaperRow.profile_id == profile_id).order_by(PaperRow.ordinal)
-            ).all()
-        ]
+        records = list(s.exec(_PAPER_RECORDS, params={"profile_id": profile_id}).all())
     elif art.content_url == GRANTS_URL:
-        records = [
-            r.record
-            for r in s.exec(
-                select(GrantRow).where(GrantRow.profile_id == profile_id).order_by(GrantRow.ordinal)
-            ).all()
-        ]
+        records = list(s.exec(_GRANT_RECORDS, params={"profile_id": profile_id}).all())
     else:  # pragma: no cover - only two collections are rendered
         return None
     envelope["hasPart"] = records
