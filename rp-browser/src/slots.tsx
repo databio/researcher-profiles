@@ -3,9 +3,32 @@
  * context, so the public bundle never carries host-specific code. Every slot
  * is empty by default, which is the standalone app.
  */
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, type ComponentType, type ReactNode } from "react";
+import { setHostProfilePath } from "./router";
 
-/** Context handed to a host-supplied profile tab. */
+/** One entry in the left rail. */
+export interface RailItem {
+  /** Where it goes: a route, or an outside URL with `external`. */
+  to: string;
+  label: string;
+  /** Drawn beside the label, and alone when the rail is collapsed (a lucide icon). */
+  icon: ComponentType<{ "aria-hidden"?: boolean | "true" | "false" }>;
+  /** Plain predicate on the path, no hooks: whether this entry is the current page.
+   * Default: the path is `to` or below it. */
+  match?: (pathname: string) => boolean;
+  /** Shown after the label (a count). */
+  badge?: ReactNode;
+  /** Opens in a new tab instead of routing. */
+  external?: boolean;
+}
+
+/** A run of rail entries; groups run on as one list, with no heading or gap. */
+export interface RailGroup {
+  id: string;
+  items: RailItem[];
+}
+
+/** Context handed to a host-supplied profile section or action. */
 export interface ProfileTabContext {
   /** The profile document URL the page is showing. */
   url: string;
@@ -33,8 +56,11 @@ export interface HomeAction {
 
 /** A host's branding for the top of the landing page. */
 export interface HomeHero {
-  /** Drawn large above the headline, in place of the app-name eyebrow. */
-  mark: ReactNode;
+  /**
+   * Drawn large above the headline, in place of the app-name eyebrow. Leave it
+   * out when the rail's brand is enough.
+   */
+  mark?: ReactNode;
   /** Inline content for the paragraph under the headline; replaces the default. */
   lede?: ReactNode;
   /** Shown below the calls to action, inside the hero. */
@@ -46,17 +72,22 @@ export interface HomeHero {
  * <ShellSlotsProvider> inside mountApp's `wrap`.
  */
 export interface ShellSlots {
-  /** Replaces the built-in logo and app name at the left of the header. */
+  /** Replaces the built-in logo and app name at the top of the rail. */
   brand: ReactNode;
-  /** Extra links beside About, on the right of the header. */
+  /** Extra entries under About at the bottom of the rail; use RailLink or
+   * RailButton from AppLayout so they collapse with it. */
   navExtras: ReactNode;
   /**
-   * Replaces the built-in links at the left of the header (Browse, Validate,
-   * Skills); their routes stay either way. Style links with `navClass` from
-   * AppLayout.
+   * Replaces the rail's built-in groups (Browse; Tools: Validate, Skills);
+   * their routes stay either way.
+   */
+  railGroups: RailGroup[] | null;
+  /**
+   * Older form of `railGroups`: free content in place of the built-in groups,
+   * used only when `railGroups` is unset.
    */
   nav: ReactNode | null;
-  /** The right-hand header cluster (identity, sign in, sign out). */
+  /** The account corner (identity, sign in, sign out), in the rail's footer. */
   headerRight: ReactNode;
   /** Show the Browse sources sidebar (source URLs, search tiers). */
   showSources: boolean;
@@ -70,17 +101,30 @@ export interface ShellSlots {
   homeRedirect: string | null;
   /** A paragraph on the About page describing how this deployment is served. */
   aboutNote: ReactNode;
-  /** Extra tabs on the profile page. */
+  /**
+   * Show the landing page (hero, calls to action, features) at /about in place
+   * of the generic About, for a host whose landing page is its own about page.
+   * The landing page's `homeRedirect` does not apply there.
+   */
+  aboutIsLanding: boolean;
+  /** Extra sections at the end of the profile page; the name keeps the older "tabs". */
   profileTabs: ProfileTabSlot[];
   /** Controls a host renders in the profile header (for example a Follow button). */
   profileActions: ((ctx: ProfileTabContext) => ReactNode) | null;
   /** Extra content at the end of the profile page's "Use with your AI" panel. */
   aiExtra: ((ctx: ProfileTabContext) => ReactNode) | null;
+  /**
+   * The host's own address for a profile, given the profile's URL, or null to
+   * keep /p?u=. Search, Inventory, Clusters, Similar researchers and the
+   * Files page's back link all use it.
+   */
+  profilePath: ((url: string) => string | null) | null;
 }
 
 const EMPTY: ShellSlots = {
   brand: null,
   navExtras: null,
+  railGroups: null,
   nav: null,
   headerRight: null,
   showSources: true,
@@ -89,9 +133,11 @@ const EMPTY: ShellSlots = {
   homeActions: null,
   homeRedirect: null,
   aboutNote: null,
+  aboutIsLanding: false,
   profileTabs: [],
   profileActions: null,
   aiExtra: null,
+  profilePath: null,
 };
 
 const Ctx = createContext<ShellSlots>(EMPTY);
@@ -103,7 +149,11 @@ export function ShellSlotsProvider({
   value: Partial<ShellSlots>;
   children: ReactNode;
 }) {
-  return <Ctx.Provider value={{ ...EMPTY, ...value }}>{children}</Ctx.Provider>;
+  const slots = { ...EMPTY, ...value };
+  // Set during render, not in an effect, so the children's first links already
+  // use the host's address. The assignment is idempotent.
+  setHostProfilePath(slots.profilePath);
+  return <Ctx.Provider value={slots}>{children}</Ctx.Provider>;
 }
 
 export function useShellSlots(): ShellSlots {

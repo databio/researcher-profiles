@@ -7,14 +7,19 @@
  * Spacing is a 4px grid (--space-1 = 0.25rem = 4px).
  *
  * ---------------------------------------------------------------------------
- * One dark-mode query.
+ * One dark block.
  *
- * The @media (prefers-color-scheme: dark) block below is the one dark query
- * in the whole app. The acceptance gate greps for exactly one. To add a dark
- * value, override its triplet inside that block rather than adding a second
- * query. Every non-triplet token forwards through a triplet, so a single
- * triplet override recolors it in both this file's tokens and the bridge
- * names below.
+ * `:root[data-theme="dark"]` below is the one place dark values live.
+ * theme.ts sets `data-theme` on <html> before the first render, resolving
+ * "follow the system" against prefers-color-scheme, so no stylesheet asks the
+ * system itself. To add a dark value, override its triplet inside that block.
+ * Every non-triplet token forwards through a triplet, so a single triplet
+ * override recolors it in both this file's tokens and the bridge names below.
+ *
+ * Host seam. A host restyles the app by setting tokens in its own stylesheet,
+ * loaded after this one: the fonts (--font-family-base, --font-family-heading,
+ * --font-family-serif) and any color triplet, in :root for light and in
+ * :root[data-theme="dark"] for dark. The standalone defaults stay neutral.
  *
  * Every rule that sets `background` also sets `color`, both from tokens,
  * never a bare hex. Values live here and only here; no other CSS file
@@ -23,7 +28,7 @@
  */
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
   /* === COLOR TRIPLETS (light) ============================================ */
 
@@ -71,6 +76,9 @@
   /* Focus */
   --color-focus: 99, 102, 241;
 
+  /* Scrim behind the phone drawer: dark in both modes. */
+  --color-scrim: 0, 0, 0;
+
   /* Status. Danger/warn TEXT and the accent fills do not invert; their
      backgrounds do. `-text` variants carry the theme's inverting danger/warn
      text values (they differ from the non-inverting `danger`/`warn`). */
@@ -101,11 +109,13 @@
   /* === TYPOGRAPHY ======================================================== */
   --font-family-base: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-family-serif: Georgia, Cambria, "Times New Roman", serif;
+  /* Page and section titles. The base font here; a host may set a serif. */
+  --font-family-heading: var(--font-family-base);
   --font-family-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
     monospace;
 
-  --font-size-xs: 0.75rem;
-  --font-size-sm: 0.875rem;
+  --font-size-xs: 0.8125rem;
+  --font-size-sm: 0.9375rem;
   --font-size-base: 1rem;
   --font-size-lg: 1.125rem;
   --font-size-xl: 1.25rem;
@@ -122,13 +132,43 @@
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 8px;
+  --radius-xl: 12px;
   --radius-full: 9999px;
+
+  /* === LAYOUT ============================================================ */
+  --rail-width: 14rem;
+  --rail-width-collapsed: 4rem;
+  /* Off the 4px grid on purpose: the rail's side padding, 10px. */
+  --rail-padding-x: 0.625rem;
+  /* A rail row's top and bottom padding, 10px: rows touch, so the hover fill
+     covers the space between them. */
+  --rail-row-padding-y: 0.625rem;
+  --sidebar-width: 20rem;
+  /* A page's own sidebar: a profile's pages and contents. */
+  --side-nav-width: 12rem;
+  --page-max-width: 75rem;
+  --border-width: 1px;
+  /* Tab underlines and focus outlines. */
+  --border-width-thick: 2px;
+
+  /* Widths for columns, fields and text, smallest to largest. A component
+     takes the nearest step rather than a width of its own. */
+  --size-2xs: 9rem;
+  --size-xs: 11rem;
+  --size-sm: 14rem;
+  --size-md: 18rem;
+  --size-lg: 25rem;
+  --size-xl: 32rem;
+  --size-2xl: 40rem;
+  --size-3xl: 60rem;
 
   /* === SHADOWS =========================================================== */
   --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
   --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
   --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
   --shadow-xl: 0 20px 25px -5px rgba(0, 0, 0, 0.1);
+  /* The ring around a focused field. */
+  --shadow-focus: 0 0 0 3px rgba(var(--color-focus), 0.18);
 
   /* =======================================================================
      BRIDGE NAMES
@@ -206,48 +246,48 @@
   --rp-ok: rgb(var(--color-success));
 }
 
-/* === THE ONE DARK QUERY ================================================== */
+/* === THE ONE DARK BLOCK ================================================== */
 /* Only the triplets whose dark value differs are restated. Solid button
    fills, focus, danger/warn text-on-nothing (the non-`-text` danger/warn) and
    accent-solid keep their light values. */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --color-background: 17, 24, 39;
-    --color-surface: 17, 24, 39;
-    --color-surface-raised: 31, 41, 55;
-    --color-surface-sunken: 55, 65, 81;
-    --color-gray-100: 55, 65, 81;
+:root[data-theme="dark"] {
+  color-scheme: dark;
 
-    --color-text: 229, 231, 235;
-    --color-text-subtle: 209, 213, 219;
-    --color-text-muted: 156, 163, 175;
+  --color-background: 17, 24, 39;
+  --color-surface: 17, 24, 39;
+  --color-surface-raised: 31, 41, 55;
+  --color-surface-sunken: 55, 65, 81;
+  --color-gray-100: 55, 65, 81;
 
-    --color-border: 55, 65, 81;
-    --color-border-strong: 75, 85, 99;
-    --color-border-subtle: 31, 41, 55;
-    --color-table-head: 26, 34, 50;
+  --color-text: 229, 231, 235;
+  --color-text-subtle: 209, 213, 219;
+  --color-text-muted: 156, 163, 175;
 
-    --color-control-bg: 55, 65, 81;
-    --color-control-hover-bg: 75, 85, 99;
+  --color-border: 55, 65, 81;
+  --color-border-strong: 75, 85, 99;
+  --color-border-subtle: 31, 41, 55;
+  --color-table-head: 26, 34, 50;
 
-    --color-accent: 96, 165, 250;
-    --color-accent-fg: 15, 23, 42;
-    --color-tag-bg: 30, 58, 95;
+  --color-control-bg: 55, 65, 81;
+  --color-control-hover-bg: 75, 85, 99;
 
-    --color-accent-alt: 165, 180, 252;
-    --color-accent-alt-bg: 49, 46, 129;
-    --color-accent-alt-on-bg: 199, 210, 254;
+  --color-accent: 96, 165, 250;
+  --color-accent-fg: 15, 23, 42;
+  --color-tag-bg: 30, 58, 95;
 
-    --color-danger-text: 248, 113, 113;
-    --color-danger-bg: 69, 10, 10;
-    --color-danger-border: 127, 29, 29;
+  --color-accent-alt: 165, 180, 252;
+  --color-accent-alt-bg: 49, 46, 129;
+  --color-accent-alt-on-bg: 199, 210, 254;
 
-    --color-warn-text: 251, 191, 36;
-    --color-warn-bg: 69, 26, 3;
+  --color-danger-text: 248, 113, 113;
+  --color-danger-bg: 69, 10, 10;
+  --color-danger-border: 127, 29, 29;
 
-    --color-success: 74, 222, 128;
-    --color-success-bg: 5, 46, 22;
-    --color-success-border: 22, 101, 52;
-    --color-success-fg: 134, 239, 172;
-  }
+  --color-warn-text: 251, 191, 36;
+  --color-warn-bg: 69, 26, 3;
+
+  --color-success: 74, 222, 128;
+  --color-success-bg: 5, 46, 22;
+  --color-success-border: 22, 101, 52;
+  --color-success-fg: 134, 239, 172;
 }

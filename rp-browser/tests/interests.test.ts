@@ -1,15 +1,21 @@
 // @vitest-environment jsdom
 /**
  * Typed interest helpers (`@rp/ui-lib` interests.ts), which must agree with
- * rp-sdk's `effective_interests` and `project_interests`, and the Interests
- * tab that groups by them.
+ * rp-sdk's `effective_interests` and `project_interests`, and the article's
+ * Interests section that groups by them.
  */
 import { describe, it, expect } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ResearchInterest } from "@rp/ui-lib/types";
-import { bandOf, effectiveInterests, groupInterests, parseResearchInterests } from "@rp/ui-lib";
-import { InterestsPanel } from "../src/ui/InterestsPanel";
+import type { ProfileDetail } from "@rp/ui-lib/types";
+import {
+  ProfileArticle,
+  bandOf,
+  effectiveInterests,
+  groupInterests,
+  parseResearchInterests,
+} from "@rp/ui-lib";
 import { interestsPrivate, researchInterests } from "../src/model/dataLayer";
 import type { Manifest } from "../src/model/manifest";
 import examples from "./fixtures/research-interests.json";
@@ -72,7 +78,19 @@ describe("parseResearchInterests", () => {
   });
 });
 
-describe("InterestsPanel", () => {
+/** The article's Interests section, for these entries. */
+function interestsSection(entries: ResearchInterest[], withheld: string[] = []): string {
+  const detail = {
+    slug: "a",
+    metadata: { name: "A", research_interests: entries },
+    withheld,
+  } as unknown as ProfileDetail;
+  const el = document.createElement("div");
+  el.innerHTML = renderToStaticMarkup(createElement(ProfileArticle, { detail }));
+  return el.querySelector("#interests")?.innerHTML ?? "";
+}
+
+describe("the Interests section", () => {
   const entries = examples as ResearchInterest[];
 
   it("groups the note's examples by band, unweighted in Unrated not Neutral", () => {
@@ -85,24 +103,23 @@ describe("InterestsPanel", () => {
     ]);
   });
 
-  it("renders groups, chips, sources and paper share", () => {
-    const html = renderToStaticMarkup(createElement(InterestsPanel, { entries }));
-    expect(html).toContain('data-band="unrated"');
-    expect(html).toContain("Unrated (suggested from papers)");
+  it("lists each band under its heading, linking mapped concepts, with no source or share", () => {
+    const html = interestsSection(entries);
+    expect(html).toContain(">Suggested from papers</h3>");
     expect(html).toContain('href="https://openalex.org/T10222"');
-    expect(html).toContain("in 45% of papers");
-    expect(html).toContain("you said");
-    expect(html).toContain("AI guess");
+    expect(html).not.toContain("in 45% of papers");
+    expect(html).not.toContain("you said");
     expect(html).not.toContain("Rank lower");
+    expect(html).toContain(">Not interested in</h3>");
+    // Neutral says nothing to a reader, so it isn't shown.
+    expect(html).not.toContain("Machine Learning");
   });
 
-  it("says private rather than empty when the section was withheld", () => {
-    expect(renderToStaticMarkup(createElement(InterestsPanel, { entries: [] }))).toContain(
-      "No interests recorded yet.",
+  it("is left out when empty, and says private when the section was withheld", () => {
+    expect(interestsSection([])).toBe("");
+    expect(interestsSection([], ["research_interests"])).toContain(
+      "Interests are private on this profile.",
     );
-    expect(
-      renderToStaticMarkup(createElement(InterestsPanel, { entries: [], withheld: true })),
-    ).toContain("Interests are private on this profile.");
   });
 });
 

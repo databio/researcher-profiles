@@ -61,7 +61,7 @@ export function Inventory() {
     <div>
       <div className="toolbar">
         <input
-          className="toolbar__filter"
+          className="input toolbar__filter"
           placeholder="Filter by name, affiliation, or field..."
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
@@ -142,14 +142,14 @@ function Hero() {
 
       <div className="input-row">
         <input
-          className="input-row__field"
+          className="input input-row__field"
           type="url"
           placeholder="Paste a profile URL (…/profile.jsonld) or a profile-list URL"
           value={url}
           onChange={(e) => setUrl(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && add(url)}
         />
-        <button className="btn btn--alt" onClick={() => add(url)}>
+        <button className="btn btn--primary" onClick={() => add(url)}>
           Load
         </button>
       </div>

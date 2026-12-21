@@ -40,7 +40,7 @@ export function HelpButton({ title, children }: Props) {
           <h3 className="help-dialog__title">{title}</h3>
           {children}
           <div className="help-dialog__footer">
-            <button type="button" className="btn btn--secondary" onClick={() => ref.current?.close()}>
+            <button type="button" className="btn" onClick={() => ref.current?.close()}>
               Close
             </button>
           </div>

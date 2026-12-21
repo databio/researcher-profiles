@@ -1,8 +1,5 @@
 import type { PaperEntry, ProfileDetail } from "../types";
-import { ProfileHeader } from "./ProfileHeader";
-import { MetadataPanel } from "./MetadataPanel";
-import { MarkdownSection } from "./MarkdownSection";
-import { PapersList } from "./PapersList";
+import { ProfileArticle } from "./ProfileArticle";
 import type { LoadSummary } from "./PaperRow";
 import styles from "./viewer.module.css";
 
@@ -16,8 +13,11 @@ export interface ResearcherProfileViewerProps {
 }
 
 /**
- * Data-agnostic shell composing every profile section. No fetching, no auth:
- * the host supplies fetched data and an optional `loadSummary` callback.
+ * Data-agnostic shell: the profile as the same article the browser shows. No
+ * fetching, no auth: the host supplies fetched data and an optional
+ * `loadSummary` callback. `expertise` and `soul` are null both when withheld
+ * by privacy tier and when empty; a host that wants to say "withheld" reads
+ * `detail.withheld`.
  */
 export function ResearcherProfileViewer({
   detail,
@@ -26,13 +26,7 @@ export function ResearcherProfileViewer({
 }: ResearcherProfileViewerProps) {
   return (
     <div className={styles.viewer}>
-      <ProfileHeader metadata={detail.metadata} />
-      <MetadataPanel metadata={detail.metadata} />
-      {/* `expertise` and `soul` are null both when withheld by privacy tier and
-          when empty. A host that wants to say "withheld" reads `detail.withheld`. */}
-      <MarkdownSection title="Expertise narrative" body={detail.expertise} />
-      <MarkdownSection title="Narrative voice (SOUL)" body={detail.soul} />
-      <PapersList papers={papers} loadSummary={loadSummary} />
+      <ProfileArticle detail={detail} papers={papers} loadSummary={loadSummary} />
     </div>
   );
 }

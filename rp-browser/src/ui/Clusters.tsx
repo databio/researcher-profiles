@@ -9,7 +9,7 @@ import { HelpButton } from "./HelpButton";
 function ClustersHeading() {
   return (
     <div className="page-heading">
-      <h2>Clusters</h2>
+      <h1 className="page-title">Clusters</h1>
       <HelpButton title="About Clusters">
         <p>
           Clusters groups the profiles you can see by how alike their research is.

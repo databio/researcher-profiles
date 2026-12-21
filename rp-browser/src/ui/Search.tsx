@@ -5,8 +5,9 @@ import { resolveTier, type TierInfo } from "../model/strategy";
 import { ensureProbe } from "../vec/probe";
 import { ensureModel, embedQuery, type ModelLoadProgress } from "../vec/localModel";
 import { rankAgainst, mmrDiversify, type ScoredItem } from "../vec/ops";
-import { useSearchParams } from "react-router";
-import { navigate } from "../router";
+import { Link, useSearchParams } from "react-router";
+import { buildPath, navigate } from "../router";
+import { matchPeople } from "../model/people";
 
 interface GroupResult {
   group: ComparisonGroup;
@@ -15,15 +16,85 @@ interface GroupResult {
   order: string[];
 }
 
+/**
+ * One box. People match at once on name, affiliation or field (the plain
+ * substring match, no model).
+ * "By research interest" ranks people by what they work on: it embeds the
+ * query with a small local model (loaded on first use) against each
+ * profile's research centroid. The text lives in ?q=, so a shared link lands
+ * here filled in.
+ */
 export function Search() {
-  const [searchParams] = useSearchParams();
-  const [query, setQuery] = useState(searchParams.get("q") ?? "");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const query = searchParams.get("q") ?? "";
+  const { cards } = useStore();
+  const people = matchPeople(cards, query);
+  const limit = 20;
+
+  return (
+    <div className="search">
+      <h1 className="page-title">Search</h1>
+      <div className="input-row mb-4">
+        <input
+          className="input input-row__field"
+          type="search"
+          placeholder="Search people..."
+          aria-label="Search people by name, affiliation or field"
+          value={query}
+          onChange={(e) => {
+            const q = e.target.value;
+            setSearchParams(q ? { q } : {}, { replace: true });
+          }}
+          autoFocus
+        />
+      </div>
+
+      {query.trim() && (
+        <>
+          <section className="search__section" aria-label="People">
+            <h3 className="search__heading">
+              People <span className="page-info">({people.length})</span>
+            </h3>
+            {people.length === 0 ? (
+              <p className="page-info">No names, affiliations or fields match.</p>
+            ) : (
+              <ul className="result-list">
+                {people.slice(0, limit).map((c) => (
+                  <li key={c.base} className="result-list__item">
+                    <Link className="result-list__link" to={buildPath({ page: "profile", url: c.base })}>
+                      <span className="result-list__name">{c.name}</span>
+                    </Link>
+                    {(c.field || c.affiliation) && (
+                      <span className="result-list__meta">
+                        {[c.field, c.affiliation].filter(Boolean).join(" · ")}
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {people.length > limit && (
+              <p className="page-info">
+                {people.length - limit} more; narrow the search to see them.
+              </p>
+            )}
+          </section>
+        </>
+      )}
+
+      <InterestSearch query={query} />
+    </div>
+  );
+}
+
+/** People ranked by what they work on, against the query; run on request. */
+function InterestSearch({ query }: { query: string }) {
   const [results, setResults] = useState<GroupResult[]>([]);
   const [searching, setSearching] = useState(false);
   const [modelProgress, setModelProgress] = useState<ModelLoadProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [useMmr, setUseMmr] = useState(false);
-  const [hasSearched, setHasSearched] = useState(false);
+  const [searched, setSearched] = useState<string | null>(null);
   const { cards } = useStore();
 
   const k = 20;
@@ -32,11 +103,10 @@ export function Search() {
     const q = query.trim();
     if (!q) return;
 
-    navigate({ page: "search", query: q });
     setSearching(true);
     setError(null);
     setResults([]);
-    setHasSearched(true);
+    setSearched(q);
 
     try {
       const groups = getGroups();
@@ -100,28 +170,16 @@ export function Search() {
   const cardByBase = new Map(cards.map((c) => [c.base, c]));
 
   return (
-    <div>
-      <h2>Search</h2>
-      <div className="input-row mb-4">
-        <input
-          className="input-row__field"
-          type="text"
-          placeholder="Search by research interest, topic, or expertise..."
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && handleSearch()}
-          disabled={searching}
-        />
+    <section className="search__section" aria-label="By research interest">
+      <h3 className="search__heading">By research interest</h3>
+      <div className="flex items-center flex-wrap gap-3 mb-4">
         <button
-          className="btn btn--primary"
+          className="btn"
           onClick={handleSearch}
-          disabled={searching}
+          disabled={searching || !query.trim()}
         >
-          {searching ? "Searching..." : "Search"}
+          {searching ? "Searching..." : "Find people who work on this"}
         </button>
-      </div>
-
-      <div className="mb-4">
         <label className="search__toggle">
           <input
             type="checkbox"
@@ -150,7 +208,7 @@ export function Search() {
 
       {error && <p className="text-danger text-sm">{error}</p>}
 
-      {!hasSearched && (
+      {searched === null && (
         <p className="page-info">
           Free-text search embeds your query locally using a small language model
           and ranks profiles by cosine similarity against their research centroids.
@@ -158,7 +216,7 @@ export function Search() {
         </p>
       )}
 
-      {hasSearched && !searching && results.length > 0 && (
+      {searched !== null && !searching && results.length > 0 && (
         <div className="mt-4">
           {results.map((gr, gi) => (
             <GroupSection
@@ -170,7 +228,7 @@ export function Search() {
           ))}
         </div>
       )}
-    </div>
+    </section>
   );
 }
 

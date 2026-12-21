@@ -55,14 +55,14 @@ export function SourcesPanel() {
       <h2 className="sources__heading">Sources</h2>
       <div className="input-row">
         <input
-          className="input-row__field input-row__field--sm"
+          className="input input-row__field input-row__field--sm"
           type="url"
           placeholder="Paste a profile or list URL..."
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && handleAdd()}
         />
-        <button className="btn btn--alt text-sm" onClick={handleAdd}>
+        <button className="btn btn--primary" onClick={handleAdd}>
           Add
         </button>
       </div>

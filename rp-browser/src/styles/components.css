@@ -8,28 +8,199 @@
  * `color`.
  */
 
-/* === APP SHELL ========================================================== */
+/* === ICON BUTTON (one icon, no label; the theme toggle) ================= */
+/* Before the shell, so the shell's rules that hide some icon buttons win. */
 
-.app-header__left {
-  margin-right: auto;
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--space-8);
+  height: var(--space-8);
+  padding: 0;
+  border: var(--border-width) solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: rgb(var(--color-text-subtle));
+  cursor: pointer;
 }
 
-.app-header__search {
-  width: 16rem;
-  max-width: 100%;
-}
-
-.app-header__search .input-row__field {
-  width: 100%;
-}
-
-.app-header {
-  border-bottom: 1px solid rgb(var(--color-border));
-  background: rgb(var(--color-surface-raised));
+.icon-btn:hover {
+  background: rgb(var(--color-control-hover-bg));
   color: rgb(var(--color-text));
 }
 
+.icon-btn svg {
+  width: var(--space-5);
+  height: var(--space-5);
+}
+
+/* === APP SHELL ========================================================== */
+/* A left rail and the content beside it. The rail collapses to icons
+   (data-rail="collapsed"), and on a phone it becomes a drawer behind a menu
+   button (data-drawer="open"). No rules divide the rail, and no bar sits over
+   the page. */
+
+.app-shell {
+  display: flex;
+  min-height: 100vh;
+}
+
+.app-rail {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  width: var(--rail-width);
+  height: 100vh;
+  border-right: var(--border-width) solid rgb(var(--color-border));
+  background: rgb(var(--color-surface-raised));
+  color: rgb(var(--color-text));
+  transition: width 0.15s;
+}
+
+.app-shell[data-rail="collapsed"] .app-rail {
+  width: var(--rail-width-collapsed);
+}
+
+/* The brand, with the collapse button at its top right. */
+.app-rail__brand {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-4) calc(var(--rail-padding-x) + var(--space-1)) var(--space-2) var(--space-5);
+  overflow: hidden;
+}
+
+/* 16px under the last block, whichever it is (the account, or Help with no
+   account corner), matching the space above the brand. */
+.app-shell .app-rail > :last-child {
+  padding-bottom: var(--space-4);
+}
+
+/* Collapsed, the expand button takes the brand's place. */
+.app-shell[data-rail="collapsed"] .app-rail__brand {
+  justify-content: center;
+  padding: var(--space-4) var(--space-2) var(--space-2);
+}
+
+.app-rail__close {
+  display: none;
+}
+
+.app-rail__nav {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--space-3) var(--rail-padding-x);
+}
+
+.app-rail__bottom {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: var(--space-2) var(--rail-padding-x);
+}
+
+/* The account row runs straight on from the bottom group, like the rows
+   within it. */
+.app-rail__bottom:has(+ .app-rail__footer) {
+  padding-bottom: 0;
+}
+
+.app-rail__footer {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0 var(--rail-padding-x) var(--space-2);
+}
+
+.app-rail__backdrop {
+  display: none;
+}
+
+/* Groups run on as one list; rows touch, spaced by their own padding. */
+.rail-group {
+  display: flex;
+  flex-direction: column;
+}
+
+/* A row runs the rail's full width, out through its side padding, so the
+   hover fill is edge to edge with square corners. */
+.rail-link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: calc(100% + 2 * var(--rail-padding-x));
+  margin: 0 calc(-1 * var(--rail-padding-x));
+  padding: var(--rail-row-padding-y) calc(var(--space-3) + var(--rail-padding-x));
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: rgb(var(--color-text-subtle));
+  font: inherit;
+  font-size: var(--font-size-base);
+  text-align: left;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.rail-link:hover {
+  background: rgb(var(--color-surface-sunken));
+  color: rgb(var(--color-text));
+}
+
+/* The current page: bold text, no fill. */
+.rail-link--active {
+  color: rgb(var(--color-text));
+  font-weight: var(--font-weight-bold);
+}
+
+.rail-link svg {
+  flex-shrink: 0;
+  width: var(--space-5);
+  height: var(--space-5);
+}
+
+.rail-link__label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Collapsed: the icon alone; the label is still read aloud. */
+.app-shell[data-rail="collapsed"] .rail-link {
+  justify-content: center;
+  padding: var(--rail-row-padding-y) calc(var(--space-2) + var(--rail-padding-x));
+}
+
+.app-shell[data-rail="collapsed"] .rail-link__label,
+.app-shell[data-rail="collapsed"] .rail-link .badge {
+  position: absolute;
+  width: var(--border-width);
+  height: var(--border-width);
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.app-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.app-menu-btn {
+  display: none;
+}
+
 .app-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   color: inherit;
   text-decoration: none;
   white-space: nowrap;
@@ -40,18 +211,24 @@
   font-weight: var(--font-weight-semibold);
 }
 
+.app-shell[data-rail="collapsed"] .app-rail .app-brand {
+  display: none;
+}
+
 .app-sidebar {
-  width: 320px;
-  min-width: 320px;
+  width: var(--sidebar-width);
+  min-width: var(--sidebar-width);
   overflow-y: auto;
-  border-right: 1px solid rgb(var(--color-border));
+  border-right: var(--border-width) solid rgb(var(--color-border));
   background: rgb(var(--color-surface-raised));
   color: rgb(var(--color-text));
 }
 
 .app-main {
-  max-width: 1200px;
+  width: 100%;
+  max-width: var(--page-max-width);
   margin: 0 auto;
+  padding: var(--space-6) var(--space-10);
   overflow-y: auto;
   /* Auto margins stop a flex item stretching, so on a phone (a column) the
      page grew to its widest line and scrolled sideways. */
@@ -61,6 +238,77 @@
 }
 
 @media (max-width: 768px) {
+  /* The rail leaves the page and comes back as a drawer. */
+  .app-rail,
+  .app-shell[data-rail="collapsed"] .app-rail {
+    position: fixed;
+    left: 0;
+    z-index: 30;
+    width: var(--rail-width);
+    transform: translateX(-100%);
+    transition: transform 0.15s;
+  }
+
+  .app-shell[data-drawer="open"] .app-rail {
+    transform: none;
+    box-shadow: var(--shadow-xl);
+  }
+
+  /* In the drawer the rail is always open. */
+  .app-shell[data-rail="collapsed"] .rail-link__label,
+  .app-shell[data-rail="collapsed"] .rail-link .badge {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+  }
+
+  .app-shell[data-rail="collapsed"] .rail-link {
+    justify-content: flex-start;
+    padding: var(--rail-row-padding-y) calc(var(--space-3) + var(--rail-padding-x));
+  }
+
+  .app-shell[data-rail="collapsed"] .app-rail .app-brand {
+    display: flex;
+  }
+
+  .app-shell[data-rail="collapsed"] .app-rail__brand {
+    justify-content: space-between;
+    padding: var(--space-4) calc(var(--rail-padding-x) + var(--space-1)) var(--space-2) var(--space-5);
+  }
+
+  .app-rail__collapse {
+    display: none;
+  }
+
+  .app-rail__close {
+    display: inline-flex;
+  }
+
+  .app-rail__backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 20;
+    background: rgba(var(--color-scrim), 0.4);
+    color: rgb(var(--color-text));
+  }
+
+  .app-menu-btn {
+    display: inline-flex;
+    position: fixed;
+    top: var(--space-2);
+    left: var(--space-2);
+    z-index: 10;
+    background: rgb(var(--color-background));
+  }
+
+  /* Room for the menu button above the page, and less at the sides. */
+  .app-shell .app-main {
+    padding-top: var(--space-12);
+    padding-inline: var(--space-6);
+  }
+
   .app-body {
     flex-direction: column;
   }
@@ -70,7 +318,7 @@
     min-width: 0;
     max-height: 40vh;
     border-right: none;
-    border-bottom: 1px solid rgb(var(--color-border));
+    border-bottom: var(--border-width) solid rgb(var(--color-border));
   }
 }
 
@@ -98,10 +346,13 @@
 
 /* Browse secondary nav: a nav-link row under a divider. */
 .browse-tabs {
-  border-bottom: 1px solid rgb(var(--color-border));
+  border-bottom: var(--border-width) solid rgb(var(--color-border));
 }
 
-/* === BUTTON (used by modal footers and confirmation dialogs) ============ */
+/* === BUTTON ============================================================= */
+/* The one button set, for rp-browser's pages and every host page built on
+   them. `.btn` alone is the plain button; a modifier changes its color or
+   size, never its shape. */
 
 .btn {
   display: inline-flex;
@@ -109,12 +360,22 @@
   justify-content: center;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-4);
+  border: var(--border-width) solid rgb(var(--color-border-strong));
   border-radius: var(--radius-md);
-  border: 1px solid transparent;
+  background: rgb(var(--color-control-bg));
+  color: rgb(var(--color-text));
+  font: inherit;
   font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-semibold);
-  cursor: pointer;
+  font-weight: var(--font-weight-medium);
+  line-height: 1.25;
   text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.btn:hover:not(:disabled) {
+  background: rgb(var(--color-control-hover-bg));
+  color: rgb(var(--color-text));
 }
 
 .btn:disabled {
@@ -123,69 +384,50 @@
 }
 
 .btn--primary {
+  border-color: rgb(var(--color-accent-solid));
   background: rgb(var(--color-accent-solid));
   color: rgb(var(--color-on-solid));
-  border-color: rgb(var(--color-accent-solid));
 }
 
 .btn--primary:hover:not(:disabled) {
+  border-color: rgb(var(--color-accent-solid-hover));
   background: rgb(var(--color-accent-solid-hover));
   color: rgb(var(--color-on-solid));
 }
 
-.btn--secondary {
-  background: rgb(var(--color-control-bg));
-  color: rgb(var(--color-text));
-  border-color: rgb(var(--color-border-strong));
-}
-
-.btn--secondary:hover:not(:disabled) {
-  background: rgb(var(--color-control-hover-bg));
-  color: rgb(var(--color-text));
-}
-
+/* Outlined, for the button that starts a destructive action and for the
+   one in the dialog that confirms it. */
 .btn--danger {
-  background: rgb(var(--color-danger));
-  color: rgb(var(--color-on-solid));
-  border-color: rgb(var(--color-danger));
+  border-color: rgb(var(--color-danger-text));
+  background: rgb(var(--color-control-bg));
+  color: rgb(var(--color-danger-text));
 }
 
 .btn--danger:hover:not(:disabled) {
-  background: rgb(var(--color-danger));
-  color: rgb(var(--color-on-solid));
-  filter: brightness(0.94);
+  background: rgb(var(--color-danger-bg));
+  color: rgb(var(--color-danger-text));
 }
 
-.btn--alt {
-  background: var(--rp-color-accent-alt-solid);
-  color: var(--rp-color-on-solid);
-  border-color: var(--rp-color-accent-alt-solid);
+/* For a row of a table or a list. */
+.btn--sm {
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--font-size-xs);
 }
 
-.btn--alt:hover:not(:disabled) {
-  background: var(--rp-color-accent-alt-solid-hover);
-  color: var(--rp-color-on-solid);
-}
-
-.btn--ghost {
-  background: var(--rp-color-control-bg);
-  color: var(--rp-color-fg);
-  border-color: var(--rp-color-border-strong);
-}
-
-.btn--ghost:hover:not(:disabled) {
-  background: var(--rp-color-control-hover-bg);
-  color: var(--rp-color-fg);
-}
-
+/* A button that reads as a link: no box, the accent color, underlined. */
 .btn--link {
-  background: none;
-  border: none;
   padding: 0;
+  border: none;
+  background: none;
+  color: rgb(var(--color-accent));
   font: inherit;
-  color: var(--rp-color-accent-alt);
-  cursor: pointer;
   text-decoration: underline;
+  cursor: pointer;
+}
+
+.btn--link:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 /* === SHARED PRIMITIVES ================================================== */
@@ -203,38 +445,617 @@
 }
 
 /* === TABS ================================================================ */
+/* Tabs scroll sideways on a narrow screen instead of wrapping. */
 
 .tab-bar {
   display: flex;
-  flex-wrap: wrap;
   gap: var(--space-1);
-  border-bottom: 1px solid var(--rp-color-border);
+  overflow-x: auto;
+  border-bottom: var(--border-width) solid rgb(var(--color-border));
 }
 
 .tab-bar__tab {
+  flex-shrink: 0;
   appearance: none;
-  border: none;
-  background: none;
   padding: var(--space-2) var(--space-4);
-  margin-bottom: -1px;
-  border-bottom: 2px solid transparent;
-  color: var(--rp-color-muted);
+  margin-bottom: calc(-1 * var(--border-width));
+  border: none;
+  border-bottom: var(--border-width-thick) solid transparent;
+  background: none;
+  color: rgb(var(--color-text-muted));
+  font: inherit;
   font-size: var(--font-size-sm);
   font-weight: var(--font-weight-medium);
+  text-decoration: none;
+  white-space: nowrap;
   cursor: pointer;
 }
 
 .tab-bar__tab:hover {
-  color: var(--rp-color-fg);
+  color: rgb(var(--color-text));
 }
 
-.tab-bar__tab--active {
-  color: var(--rp-color-accent);
-  border-bottom-color: var(--rp-color-accent);
+.tab-bar__tab--active,
+.tab-bar__tab--active:hover {
+  border-bottom-color: rgb(var(--color-accent));
+  color: rgb(var(--color-accent));
 }
 
 .tab-bar__panel {
   min-height: var(--space-16);
+}
+
+/* The content under a host page's tab bar. */
+.tab-page {
+  padding: var(--space-6) 0 var(--space-12);
+}
+
+/* === SIDE NAV (a page's own sidebar, right of the page) ================= */
+/* A second sidebar, on the right: as tall as the window, sticky, scrolling on
+   its own, on the page's own background, and hidden while empty. A page fills
+   it through `ui/SideNav.tsx`; a profile puts its contents there. */
+
+.app-subnav {
+  position: sticky;
+  top: 0;
+  flex-shrink: 0;
+  width: var(--side-nav-width);
+  height: 100vh;
+  overflow-y: auto;
+  padding: var(--space-4) 0;
+  border-left: var(--border-width) solid rgb(var(--color-border));
+  background: rgb(var(--color-background));
+  color: rgb(var(--color-text));
+  font-size: var(--font-size-sm);
+}
+
+.app-subnav:empty {
+  display: none;
+}
+
+.side-nav__heading {
+  margin: 0 0 var(--space-2);
+  padding: 0 var(--space-4);
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-semibold);
+  color: rgb(var(--color-text));
+}
+
+.side-nav__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Rows run the sidebar's full width and touch, so the hover fill is edge to
+   edge, as in the rail. */
+.side-nav__link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  /* A little tighter than the rail's rows, so the contents read as one list. */
+  padding: calc(var(--space-1) * 1.5) var(--space-4);
+  color: rgb(var(--color-text-subtle));
+  line-height: 1.4;
+  text-decoration: none;
+}
+
+.side-nav__link:hover {
+  background: rgb(var(--color-surface-sunken));
+  color: rgb(var(--color-text));
+}
+
+.side-nav__link--active {
+  color: rgb(var(--color-text));
+  font-weight: var(--font-weight-semibold);
+}
+
+/* A section's parts, under it: further in and smaller. */
+.side-nav__list .side-nav__list .side-nav__link {
+  padding-left: var(--space-8);
+  font-size: var(--font-size-xs);
+}
+
+/* On a phone there is no room beside the page, so the sidebar stays hidden. */
+@media (max-width: 768px) {
+  .app-subnav {
+    display: none;
+  }
+}
+
+/* === PAGE TABS (ui/PageTabs.tsx) ========================================= */
+/* Sponsus's view switch: a gray strip holding the tabs, the open one white in
+   the accent color, centered on its own row just above the page's title. On a
+   phone the strip holds only the open tab, over a select of all of them. */
+
+.page-tabs {
+  display: flex;
+  justify-content: center;
+  margin-bottom: var(--space-2);
+}
+
+.page-tabs__list,
+.page-tabs__menu {
+  display: inline-flex;
+  gap: calc(var(--space-1) / 2);
+  margin: 0;
+  padding: calc(var(--space-1) * 0.75);
+  border-radius: var(--radius-lg);
+  background: rgb(var(--color-surface-sunken));
+  list-style: none;
+}
+
+/* Each tab fills its item, so a tab with a count badge and one without
+   share a height and a baseline. */
+.page-tabs__list > li {
+  display: flex;
+}
+
+.page-tabs__tab {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--space-1) * 1.5);
+  padding: var(--space-1) var(--space-4);
+  border-radius: var(--radius-md);
+  color: rgb(var(--color-text-muted));
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  line-height: 1.25;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.page-tabs__tab:hover {
+  color: rgb(var(--color-text));
+}
+
+.page-tabs__tab:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}
+
+.page-tabs__tab--active,
+.page-tabs__tab--active:hover {
+  background: rgb(var(--color-surface));
+  color: rgb(var(--color-accent));
+  box-shadow: var(--shadow-sm);
+}
+
+.page-tabs__menu {
+  display: none;
+  position: relative;
+}
+
+/* The select covers the tab, takes the taps, and stays unseen. */
+.page-tabs__select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.page-tabs__menu:has(.page-tabs__select:focus-visible) .page-tabs__tab {
+  box-shadow: var(--shadow-focus);
+}
+
+/* A chevron drawn as the select's own, after the label. */
+.page-tabs__chevron {
+  width: calc(var(--space-1) * 2.5);
+  height: calc(var(--space-1) * 1.25);
+  margin-left: var(--space-1);
+  background-image:
+    linear-gradient(45deg, transparent 50%, rgb(var(--color-text-muted)) 50%),
+    linear-gradient(135deg, rgb(var(--color-text-muted)) 50%, transparent 50%);
+  background-position: 0 0, calc(var(--space-1) * 1.25) 0;
+  background-size: calc(var(--space-1) * 1.25) calc(var(--space-1) * 1.25);
+  background-repeat: no-repeat;
+}
+
+@media (max-width: 768px) {
+  .page-tabs__list {
+    display: none;
+  }
+
+  .page-tabs__menu {
+    display: inline-flex;
+  }
+}
+
+/* Similar researchers, a section of the profile: names in a row, as its
+   collaborators are. */
+.similar-people {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-6);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* === PAGE ================================================================ */
+/* A page fills the main column; the column sets the width. Sections are set
+   apart by space and their heading, never by a rule: a rule is what a table
+   uses between rows. */
+
+.page {
+  padding-bottom: var(--space-12);
+}
+
+/* A field reads as a field, not a banner across a wide page. */
+.page .field {
+  max-width: var(--size-2xl);
+}
+
+.page-title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--font-size-2xl);
+  font-weight: var(--font-weight-bold);
+  line-height: 1.25;
+  color: rgb(var(--color-text));
+}
+
+.page-lede {
+  margin: 0 0 var(--space-2);
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+  color: rgb(var(--color-text-muted));
+}
+
+.section {
+  margin-top: var(--space-8);
+  scroll-margin-top: var(--space-4);
+}
+
+.section + .section {
+  margin-top: var(--space-12);
+}
+
+/* A section that opens its container needs no space above it. */
+.section:first-child {
+  margin-top: 0;
+}
+
+/* An h2 is the largest text under the page title; an h3, a step inside a
+   section, one notch down. */
+.section__title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.3;
+  color: rgb(var(--color-text));
+}
+
+h3.section__title {
+  margin-bottom: var(--space-1);
+  font-size: var(--font-size-base);
+}
+
+/* A heading's description sits close under it: it belongs to the heading, not
+   to what follows. */
+.section__title:has(+ .help-text) {
+  margin-bottom: var(--space-1);
+}
+
+/* Small muted text under a heading, a field or a table: what it is for. */
+.help-text {
+  margin: 0 0 var(--space-3);
+  font-size: var(--font-size-xs);
+  line-height: 1.5;
+  color: rgb(var(--color-text-muted));
+}
+
+/* Controls in a line: buttons, a select and its label, a badge and a name. */
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.back-link {
+  display: inline-block;
+  margin-bottom: var(--space-2);
+  font-size: var(--font-size-sm);
+}
+
+/* === FORM FIELDS ========================================================= */
+/* `.field` holds a label, its control, and a hint or an error under it. A
+   control is `.input`, or any text control inside a `.field` or a `.form`
+   (a whole form whose markup has no field wrappers). */
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-bottom: var(--space-4);
+  font-size: var(--font-size-sm);
+  color: rgb(var(--color-text));
+}
+
+.field__label {
+  display: block;
+  margin-bottom: var(--space-1);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: rgb(var(--color-text));
+}
+
+.field__hint {
+  font-size: var(--font-size-xs);
+  color: rgb(var(--color-text-muted));
+}
+
+.field__error {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  color: rgb(var(--color-danger-text));
+}
+
+.field .help-text {
+  margin: 0;
+}
+
+.input,
+:is(.field, .form) :is(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea) {
+  display: block;
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid rgb(var(--color-border-strong));
+  border-radius: var(--radius-md);
+  background: rgb(var(--color-control-bg));
+  color: rgb(var(--color-text));
+  font: inherit;
+  font-size: var(--font-size-sm);
+}
+
+/* A select draws its own chevron, set in from the right edge like the text on
+   the left; the browser's own sits almost on the border. */
+select.input:not([multiple]),
+:is(.field, .form) select:not([multiple]) {
+  appearance: none;
+  padding-right: calc(var(--space-3) * 2 + var(--space-1) * 2.5);
+  background-image:
+    linear-gradient(45deg, transparent 50%, rgb(var(--color-text-muted)) 50%),
+    linear-gradient(135deg, rgb(var(--color-text-muted)) 50%, transparent 50%);
+  background-position:
+    right calc(var(--space-3) + var(--space-1) * 1.25) center,
+    right var(--space-3) center;
+  background-size: calc(var(--space-1) * 1.25) calc(var(--space-1) * 1.25);
+  background-repeat: no-repeat;
+}
+
+.input:focus,
+:is(.field, .form) :is(input, select, textarea):focus {
+  outline: none;
+  border-color: rgb(var(--color-focus));
+  box-shadow: var(--shadow-focus);
+}
+
+.input:disabled,
+:is(.field, .form) :is(input, select, textarea):disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+textarea.input,
+:is(.field, .form) textarea {
+  min-height: calc(var(--space-16) + var(--space-4));
+  line-height: 1.55;
+  resize: vertical;
+}
+
+/* A select or short input inside a line of other controls. */
+.input--inline {
+  display: inline-block;
+  width: auto;
+  flex: 0 0 auto;
+}
+
+/* A set of checkboxes, each with a line saying what it does. */
+.check-list {
+  margin: var(--space-2) 0;
+  padding: var(--space-3);
+  border: var(--border-width) solid rgb(var(--color-border));
+  border-radius: var(--radius-md);
+}
+
+.check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+  cursor: pointer;
+}
+
+/* The box sits centered on the label's first line, however many lines of
+   hint follow: same font and line height as the label, so 1lh is its line. */
+.check-row > input:is([type="checkbox"], [type="radio"]) {
+  flex: none;
+  width: 1em;
+  height: 1em;
+  margin: calc((1lh - 1em) / 2) 0 0;
+  font: inherit;
+  line-height: inherit;
+}
+
+/* Radio buttons drawn as pills: one choice out of a few short ones. */
+.chip-group {
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  border: 0;
+  font-size: var(--font-size-sm);
+  color: rgb(var(--color-text));
+}
+
+.chip-group > legend {
+  margin-bottom: var(--space-2);
+  padding: 0;
+}
+
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-1) var(--space-3);
+  border: var(--border-width) solid rgb(var(--color-border));
+  border-radius: var(--radius-full);
+  background: rgb(var(--color-background));
+  color: rgb(var(--color-text));
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+}
+
+.chip input {
+  position: absolute;
+  width: var(--border-width);
+  height: var(--border-width);
+  opacity: 0;
+}
+
+.chip:has(input:checked) {
+  border-color: rgb(var(--color-accent));
+  background: rgb(var(--color-tag-bg));
+  color: rgb(var(--color-accent));
+}
+
+.chip:has(input:focus-visible) {
+  outline: var(--border-width-thick) solid rgb(var(--color-accent));
+  outline-offset: var(--border-width);
+}
+
+/* A long URL to copy (a feed link, a hand-over link): wraps anywhere. */
+.url-box {
+  display: block;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: rgb(var(--color-surface-sunken));
+  color: rgb(var(--color-text));
+  font-size: var(--font-size-xs);
+  word-break: break-all;
+  overflow-x: auto;
+}
+
+/* What to do with the ticked rows of a table: one tinted band over it. */
+.bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-2) 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: rgb(var(--color-tag-bg));
+  color: rgb(var(--color-text));
+  font-size: var(--font-size-sm);
+}
+
+.bulk-bar .input {
+  padding: calc(var(--space-1) / 2) var(--space-2);
+}
+
+/* === CALLOUT ============================================================= */
+/* A message on the page: an error, a warning, or a note. */
+
+.callout {
+  margin: var(--space-3) 0;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid rgb(var(--color-border));
+  border-radius: var(--radius-md);
+  background: rgb(var(--color-surface-raised));
+  color: rgb(var(--color-text));
+  font-size: var(--font-size-sm);
+}
+
+.callout:first-child {
+  margin-top: 0;
+}
+
+.callout--danger {
+  border-color: rgb(var(--color-danger-text));
+  background: rgb(var(--color-danger-bg));
+  color: rgb(var(--color-danger-text));
+}
+
+.callout--warn {
+  border-color: rgb(var(--color-warn-text));
+  background: rgb(var(--color-warn-bg));
+  color: rgb(var(--color-text));
+}
+
+.callout--info {
+  background: rgb(var(--color-tag-bg));
+  color: rgb(var(--color-text));
+}
+
+/* === LOADING ============================================================= */
+/* "Loading…" while a page or panel waits for data. The delayed form stays
+   invisible for the first moment, so a fast load never flashes it. */
+
+.loading-note {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: rgb(var(--color-text-muted));
+}
+
+.loading-note--delayed {
+  opacity: 0;
+  animation: loading-note-in 0.15s ease 0.15s forwards;
+}
+
+@keyframes loading-note-in {
+  to {
+    opacity: 1;
+  }
+}
+
+/* === DISCLOSURE, CODE, DANGER ZONE ====================================== */
+
+/* A <details> that opens more of the page: its summary reads as a link. */
+.disclosure {
+  margin-bottom: var(--space-4);
+  font-size: var(--font-size-sm);
+  color: rgb(var(--color-text));
+}
+
+.disclosure > summary {
+  margin-bottom: var(--space-2);
+  color: rgb(var(--color-accent));
+  cursor: pointer;
+}
+
+.code-block {
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  background: rgb(var(--color-surface-sunken));
+  color: rgb(var(--color-text));
+  font-size: var(--font-size-xs);
+  white-space: pre;
+  overflow-x: auto;
+}
+
+/* Deleting things lives in a bordered panel at the end of a page, so it
+   cannot be read as one more section. */
+.danger-zone {
+  margin-top: var(--space-12);
+  padding: var(--space-4);
+  border: var(--border-width) solid rgb(var(--color-danger-border));
+  border-radius: var(--radius-lg);
+}
+
+.danger-zone__title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--font-size-xs);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgb(var(--color-danger-text));
 }
 
 /* === INPUT ROW (search bar + button) ==================================== */
@@ -247,35 +1068,18 @@
 .input-row__field {
   flex: 1;
   min-width: 0;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--rp-color-border-strong);
-  border-radius: var(--radius-md);
   font-size: var(--font-size-base);
-  background: var(--rp-color-control-bg);
-  color: var(--rp-color-fg);
-}
-
-.input-row__field:focus {
-  outline: none;
-  border-color: var(--rp-color-focus-border);
-  box-shadow: 0 0 0 3px var(--rp-color-focus-ring);
 }
 
 .input-row__field--sm {
-  padding: var(--space-2);
   font-size: var(--font-size-sm);
 }
 
 /* === CONTENT PAGE (about, skills) ======================================= */
 
 .content-page {
-  max-width: 680px;
+  max-width: var(--size-2xl);
   line-height: 1.6;
-}
-
-.content-page__title {
-  font-size: var(--font-size-2xl);
-  margin: 0 0 var(--space-6);
 }
 
 .content-page__section {
@@ -323,10 +1127,19 @@
 
 /* === CARD ================================================================ */
 
+/* A card holds one item that reads as a small document of its own (a skill,
+   a claim, a feed paper, a suggestion), never a row of a list: lists of
+   records are tables. */
 .card {
-  border: 1px solid var(--rp-color-border);
+  padding: var(--space-4);
+  border: var(--border-width) solid rgb(var(--color-border));
   border-radius: var(--radius-lg);
-  padding: var(--space-4) var(--space-5);
+  background: rgb(var(--color-surface));
+  color: rgb(var(--color-text));
+}
+
+.card + .card {
+  margin-top: var(--space-3);
 }
 
 .card__head {
@@ -351,41 +1164,47 @@
   text-decoration: underline;
 }
 
-/* === BADGE / CHIP ======================================================= */
+/* === BADGE ============================================================== */
+/* A short label in a pill: a status, an audience, a count. `.badge` alone is
+   neutral; a modifier colors it. */
 
 .badge {
   display: inline-block;
-  padding: var(--space-1) var(--space-2);
+  flex: none;
+  padding: calc(var(--space-1) / 2) var(--space-2);
   border-radius: var(--radius-full);
+  background: rgb(var(--color-surface-sunken));
+  color: rgb(var(--color-text));
   font-size: var(--font-size-xs);
   font-weight: var(--font-weight-semibold);
+  line-height: 1.4;
   letter-spacing: 0.03em;
   white-space: nowrap;
 }
 
-.badge--neutral {
-  background: var(--rp-surface-2);
-  color: var(--rp-color-fg);
+.badge--accent {
+  background: rgb(var(--color-tag-bg));
+  color: rgb(var(--color-accent));
 }
 
-.badge--accent {
-  background: var(--rp-accent-bg);
-  color: var(--rp-accent);
+.badge--muted {
+  background: rgb(var(--color-surface-sunken));
+  color: rgb(var(--color-text-muted));
 }
 
 .badge--warn {
-  background: var(--rp-warn-bg);
-  color: var(--rp-warn);
+  background: rgb(var(--color-warn-bg));
+  color: rgb(var(--color-warn-text));
 }
 
 .badge--danger {
-  background: var(--rp-danger-bg);
-  color: var(--rp-danger);
+  background: rgb(var(--color-danger-bg));
+  color: rgb(var(--color-danger-text));
 }
 
 .badge--success {
-  background: var(--rp-color-success-bg);
-  color: var(--rp-color-success);
+  background: rgb(var(--color-success-bg));
+  color: rgb(var(--color-success));
 }
 
 /* === STATUS TEXT ========================================================= */
@@ -417,11 +1236,11 @@
 /* === SOURCE KIND TAG ==================================================== */
 
 .source-kind {
-  font-size: 0.65rem;
+  font-size: var(--font-size-xs);
   font-weight: var(--font-weight-bold);
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  padding: 0.12rem 0.4rem;
+  padding: calc(var(--space-1) / 2) var(--space-2);
   border-radius: var(--radius-sm);
   background: var(--rp-color-accent-alt-bg);
   color: var(--rp-color-accent-alt-on-bg);
@@ -432,13 +1251,13 @@
 
 .fact-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(var(--size-2xs), 1fr));
   gap: var(--space-3);
   margin: 0;
 }
 
 .fact-grid__item {
-  border: 1px solid var(--rp-color-border);
+  border: var(--border-width) solid var(--rp-color-border);
   border-radius: var(--radius-md);
   padding: var(--space-2) var(--space-3);
 }
@@ -475,6 +1294,9 @@
 
 .data-table-wrap {
   overflow-x: auto;
+  /* Size from the page, never from the table: a wide table scrolls in here
+     instead of pushing the page wider than the screen. */
+  contain: inline-size;
 }
 
 .data-table {
@@ -486,7 +1308,7 @@
 .data-table th {
   text-align: left;
   padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--rp-color-border-strong);
+  border-bottom: var(--border-width) solid var(--rp-color-border-strong);
   background: var(--rp-color-table-head);
   color: var(--rp-color-muted);
   font-size: var(--font-size-xs);
@@ -501,7 +1323,7 @@
 
 .data-table td {
   padding: var(--space-3);
-  border-bottom: 1px solid var(--rp-color-border-subtle);
+  border-bottom: var(--border-width) solid var(--rp-color-border-subtle);
   color: var(--rp-color-fg);
 }
 
@@ -528,6 +1350,171 @@
   text-align: right;
 }
 
+/* Compact: a list to scan, one line of text a row (the console's tables). */
+.data-table--compact {
+  margin: var(--space-2) 0;
+}
+
+.data-table--compact thead th,
+.data-table--compact tbody td {
+  padding: var(--space-1) var(--space-2);
+}
+
+.data-table--compact tbody td {
+  vertical-align: middle;
+}
+
+/* Controls inside a row are as short as the text around them. */
+.data-table--compact tbody td .input {
+  display: inline-block;
+  width: auto;
+  padding: calc(var(--space-1) / 2) var(--space-2);
+}
+
+/* A select in a row keeps room for its chevron, set in as far as its text. */
+.data-table--compact tbody td select.input:not([multiple]) {
+  padding-right: calc(var(--space-2) * 2 + var(--space-1) * 2.5);
+  background-position:
+    right calc(var(--space-2) + var(--space-1) * 1.25) center,
+    right var(--space-2) center;
+}
+
+.data-table--compact tbody td .help-text {
+  margin: 0;
+  line-height: 1.3;
+}
+
+.data-table--compact tbody td .btn--sm {
+  padding: calc(var(--space-1) / 2) var(--space-2);
+}
+
+.data-table code {
+  padding: calc(var(--space-1) / 2) var(--space-1);
+  border-radius: var(--radius-sm);
+  background: rgb(var(--color-surface-sunken));
+  color: rgb(var(--color-text));
+  font-size: 0.82em;
+}
+
+/* One line a row: a .data-table__clip cell (free text) is cut with an
+   ellipsis instead of widening the table. */
+.data-table--one-line tbody td {
+  white-space: nowrap;
+}
+
+.data-table--one-line .data-table__clip {
+  max-width: var(--size-md);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A row's buttons, side by side; --stack puts them one above the other so
+   the column is one button wide. */
+.data-table__actions {
+  display: flex;
+  gap: var(--space-2);
+  white-space: nowrap;
+}
+
+.data-table__actions--stack {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+/* A cell's second line, under its main text: smaller and fainter. */
+.data-table__note {
+  display: block;
+  font-size: 0.85em;
+  color: rgb(var(--color-text-muted));
+}
+
+.data-table__check-col {
+  width: var(--space-6);
+}
+
+/* A detail row opened under the row above it: no hairline between them. */
+.data-table .data-table__expand td {
+  padding-top: 0;
+}
+
+.data-table tr:has(+ .data-table__expand) td {
+  border-bottom-color: transparent;
+}
+
+/* Stack: under 600px each row is a card, the header row is hidden, and a
+   cell with a data-label shows that label before its value. Cells without
+   one (the name, the buttons) stand on their own; empty cells disappear. */
+@media (max-width: 600px) {
+  .data-table--stack,
+  .data-table--stack tbody,
+  .data-table--stack tr,
+  .data-table--stack td {
+    display: block;
+    width: auto;
+  }
+
+  .data-table--stack thead {
+    display: none;
+  }
+
+  .data-table--stack tr {
+    margin-bottom: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border: var(--border-width) solid rgb(var(--color-border));
+    border-radius: var(--radius-lg);
+  }
+
+  .data-table--stack.data-table td,
+  .data-table--stack.data-table--one-line td {
+    padding: var(--space-1) 0;
+    border-bottom: none;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    text-align: left;
+  }
+
+  .data-table--stack.data-table--one-line .data-table__clip {
+    max-width: none;
+  }
+
+  .data-table--stack td:empty {
+    display: none;
+  }
+
+  .data-table--stack td[data-label]::before {
+    content: attr(data-label);
+    margin-right: var(--space-2);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-semibold);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: rgb(var(--color-text-muted));
+  }
+
+  /* An expanded detail row joins the card above it. */
+  .data-table--stack tr:has(+ .data-table__expand) {
+    margin-bottom: 0;
+    border-bottom: none;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  }
+
+  .data-table--stack .data-table__expand {
+    border-top: none;
+    border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  }
+
+  .data-table--stack .data-table__expand:has(+ .data-table__expand) {
+    border-radius: 0;
+  }
+
+  .data-table--stack .data-table__actions,
+  .data-table--stack .data-table__actions--stack {
+    flex-direction: row;
+    flex-wrap: wrap;
+    margin-top: var(--space-1);
+  }
+}
+
 /* === TOOLBAR (filter + count) =========================================== */
 
 .toolbar {
@@ -539,12 +1526,6 @@
 
 .toolbar__filter {
   flex: 1;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--rp-color-border-strong);
-  border-radius: var(--radius-md);
-  font-size: var(--font-size-sm);
-  background: var(--rp-color-control-bg);
-  color: var(--rp-color-fg);
 }
 
 .toolbar__count {
@@ -566,7 +1547,7 @@
 }
 
 .progress__bar {
-  height: 6px;
+  height: calc(var(--space-1) * 1.5);
   background: var(--rp-color-surface-sunken);
   border-radius: var(--radius-sm);
   overflow: hidden;
@@ -595,7 +1576,7 @@
   align-items: baseline;
   gap: var(--space-1);
   padding: var(--space-1) 0;
-  border-bottom: 1px solid var(--rp-color-border);
+  border-bottom: var(--border-width) solid var(--rp-color-border);
   counter-increment: result;
 }
 
@@ -682,17 +1663,19 @@
   opacity: 1;
 }
 
-/* === DIAGNOSTICS (header failure chip + popup) =========================== */
+/* === DIAGNOSTICS (failure chip at the top of the page + popup) ========== */
 
 .diagnostics {
   position: relative;
-  margin-left: auto;
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: var(--space-4);
 }
 
 .diagnostics__chip {
   padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-full);
-  border: 1px solid var(--rp-color-danger-border);
+  border: var(--border-width) solid var(--rp-color-danger-border);
   background: var(--rp-color-danger-bg);
   color: var(--rp-color-danger);
   font-size: var(--font-size-xs);
@@ -704,11 +1687,11 @@
   top: 100%;
   right: 0;
   margin-top: var(--space-2);
-  width: 400px;
-  max-height: 300px;
+  width: var(--size-lg);
+  max-height: var(--size-md);
   overflow-y: auto;
   background: var(--rp-color-surface-raised);
-  border: 1px solid var(--rp-color-border);
+  border: var(--border-width) solid var(--rp-color-border);
   border-radius: var(--radius-lg);
   padding: var(--space-3);
   box-shadow: var(--shadow-lg);
@@ -727,7 +1710,7 @@
   gap: var(--space-2);
   padding: var(--space-1) 0;
   font-size: var(--font-size-xs);
-  border-bottom: 1px solid var(--rp-color-border-subtle);
+  border-bottom: var(--border-width) solid var(--rp-color-border-subtle);
 }
 
 .diagnostics__url {
@@ -766,9 +1749,9 @@
 }
 
 .error-boundary__card {
-  max-width: 640px;
+  max-width: var(--size-2xl);
   width: 100%;
-  border: 1px solid var(--rp-border);
+  border: var(--border-width) solid var(--rp-border);
   border-radius: var(--radius-lg);
   padding: var(--space-6);
   background: var(--rp-surface);
@@ -801,7 +1784,7 @@
 }
 
 .shell-state__card {
-  max-width: 520px;
+  max-width: var(--size-xl);
   width: 100%;
   text-align: center;
 }
@@ -834,7 +1817,7 @@
 /* === HOME (landing page) ================================================ */
 
 .home {
-  max-width: 960px;
+  max-width: var(--size-3xl);
   margin: 0 auto;
   padding: var(--space-4);
 }
@@ -881,7 +1864,7 @@
    to a quieter subtitle under it. The host sizes its own mark. */
 .home__hero--branded {
   padding: var(--space-12) 0 var(--space-12);
-  border-bottom: 1px solid var(--rp-color-border);
+  border-bottom: var(--border-width) solid var(--rp-color-border);
   margin-bottom: var(--space-6);
 }
 
@@ -919,7 +1902,7 @@
 }
 
 .home__feature {
-  border: 1px solid var(--rp-color-border);
+  border: var(--border-width) solid var(--rp-color-border);
   border-radius: var(--radius-lg);
   padding: var(--space-5);
   background: var(--rp-color-surface-raised);
@@ -958,7 +1941,7 @@
 /* === INVENTORY HERO (first-run empty state) ============================== */
 
 .inv-hero {
-  max-width: 640px;
+  max-width: var(--size-2xl);
   margin: var(--space-8) auto 0;
   padding: 0 var(--space-4);
 }
@@ -988,7 +1971,7 @@
   gap: var(--space-2);
   margin-top: var(--space-8);
   padding-top: var(--space-5);
-  border-top: 1px solid var(--rp-color-border);
+  border-top: var(--border-width) solid var(--rp-color-border);
   font-size: var(--font-size-sm);
 }
 
@@ -1007,110 +1990,28 @@
 
 /* === PROFILE PAGE ======================================================= */
 
-.profile-chrome {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  margin-bottom: var(--space-4);
-  padding-bottom: var(--space-3);
-  border-bottom: 1px solid var(--rp-color-border);
+/* "Use with your AI": wider than a help dialog, for the prompt beside its Copy button. */
+.help-dialog.ai-dialog {
+  width: min(var(--size-2xl), calc(100vw - var(--space-8)));
 }
 
-/* "Use with your AI": a closed-by-default panel under the profile header. */
-.ai-panel {
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--rp-color-border);
-  border-radius: var(--radius-md);
+/* Links in it read as the profile's do. */
+.ai-dialog a {
+  color: var(--rp-color-accent);
+  text-decoration: none;
 }
 
-.ai-panel__summary {
-  cursor: pointer;
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-medium);
+.ai-dialog a:hover {
+  text-decoration: underline;
 }
 
-.ai-panel[open] .ai-panel__summary {
-  margin-bottom: var(--space-2);
-}
-
-.profile-chrome__label {
-  flex: 0 0 auto;
-  font-size: var(--font-size-sm);
-  color: var(--rp-color-fg);
-}
-
-.profile-chrome__origin {
-  font-size: var(--font-size-sm);
-  color: var(--rp-color-muted);
-  min-width: 0;
-  overflow: hidden;
-}
-
-/* The format check, at the foot of the Files tab. */
+/* The format check, at the foot of a profile's files page. */
 .profile-format-check {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2) var(--space-4);
   margin-top: var(--space-4);
-}
-
-.profile-similar {
-  margin-top: var(--space-6);
-}
-
-.profile-similar__title {
-  font-size: var(--font-size-base);
-  margin-bottom: var(--space-2);
-}
-
-.profile-similar__item {
-  padding: var(--space-1) 0;
-}
-
-.profile-similar__link {
-  margin-right: var(--space-2);
-}
-
-.profile-similar__score {
-  color: var(--rp-color-muted);
-  font-size: var(--font-size-sm);
-}
-
-.profile-interests__group {
-  margin-bottom: var(--space-5);
-}
-
-.profile-interests__title {
-  font-size: var(--font-size-base);
-  margin-bottom: var(--space-2);
-}
-
-.profile-interests__count {
-  color: var(--rp-color-muted);
-  font-weight: normal;
-}
-
-.profile-interests__item {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-2);
-  padding: var(--space-1) 0;
-}
-
-.profile-interests__chip {
-  font-size: var(--font-size-sm);
-  padding: 0 var(--space-1);
-  border: 1px solid var(--rp-color-border);
-  border-radius: 4px;
-  color: var(--rp-color-muted);
-}
-
-.profile-interests__source,
-.profile-interests__share {
-  color: var(--rp-color-muted);
-  font-size: var(--font-size-sm);
 }
 
 /* === SOURCES PANEL (sidebar) ============================================ */
@@ -1134,7 +2035,7 @@
   flex-direction: column;
   gap: var(--space-1);
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--rp-color-border);
+  border: var(--border-width) solid var(--rp-color-border);
   border-radius: var(--radius-lg);
   background: var(--rp-color-surface);
   color: var(--rp-color-fg);
@@ -1216,7 +2117,7 @@
 .sources__meta {
   font-size: var(--font-size-xs);
   color: var(--rp-color-muted);
-  margin-top: 2px;
+  margin-top: calc(var(--space-1) / 2);
 }
 
 .sources__empty {
@@ -1312,7 +2213,7 @@
 .validator__section-passed { color: var(--rp-color-success); }
 
 .validator__check {
-  border: 1px solid var(--rp-color-border);
+  border: var(--border-width) solid var(--rp-color-border);
   border-radius: var(--radius-lg);
   padding: var(--space-3) var(--space-4);
   margin-bottom: var(--space-2);
@@ -1354,11 +2255,25 @@
   padding: var(--space-2);
   border-radius: var(--radius-sm);
   overflow-x: auto;
-  border: 1px solid var(--rp-color-success-border);
+  border: var(--border-width) solid var(--rp-color-success-border);
   color: var(--rp-color-success-fg);
 }
 
 /* === SEARCH PAGE ======================================================== */
+
+.search {
+  max-width: var(--page-max-width);
+}
+
+.search__section {
+  margin-bottom: var(--space-8);
+}
+
+.search__heading {
+  font-size: var(--font-size-lg);
+  margin: 0 0 var(--space-3);
+  color: var(--rp-color-fg);
+}
 
 .search__toggle {
   display: inline-flex;
@@ -1384,21 +2299,26 @@
   margin-bottom: var(--space-2);
 }
 
-/* === PAGE-LEVEL SHARED (clusters, topics) =============================== */
+/* === PAGE-LEVEL SHARED (clusters) ======================================= */
 
 .page-heading {
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.page-heading .page-title {
+  margin: 0;
 }
 
 .help-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 1.5rem;
-  height: 1.5rem;
-  border: 1px solid var(--rp-color-border);
+  width: var(--space-6);
+  height: var(--space-6);
+  border: var(--border-width) solid var(--rp-color-border);
   border-radius: var(--radius-full);
   background: var(--rp-color-surface);
   color: var(--rp-color-fg-subtle);
@@ -1414,11 +2334,11 @@
 }
 
 .help-dialog {
-  width: min(32rem, calc(100vw - 2rem));
+  width: min(var(--size-xl), calc(100vw - var(--space-8)));
   /* A host's "* { margin: 0 }" reset would pin the dialog to the top left. */
   margin: auto;
   padding: 0;
-  border: 1px solid var(--rp-color-border);
+  border: var(--border-width) solid var(--rp-color-border);
   border-radius: var(--radius-lg);
   background: var(--rp-color-surface);
   color: var(--rp-color-fg);
@@ -1426,7 +2346,7 @@
 }
 
 .help-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.4);
+  background: rgba(var(--color-scrim), 0.4);
 }
 
 .help-dialog__body {
@@ -1478,11 +2398,11 @@
 .cluster-grid {
   display: grid;
   gap: var(--space-4);
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(var(--size-md), 1fr));
 }
 
 .cluster-card {
-  border: 1px solid var(--rp-color-border);
+  border: var(--border-width) solid var(--rp-color-border);
   border-radius: var(--radius-md);
   padding: var(--space-3);
 }
@@ -1497,19 +2417,19 @@
 }
 
 .cluster-range {
-  max-width: 300px;
+  max-width: var(--size-md);
 }
 
 .cluster-chip {
   display: inline-block;
-  padding: 2px var(--space-2);
+  padding: calc(var(--space-1) / 2) var(--space-2);
   font-size: var(--font-size-xs);
   border-radius: var(--radius-full);
-  border: 1px solid var(--rp-color-border);
+  border: var(--border-width) solid var(--rp-color-border);
   background: transparent;
   font-weight: var(--font-weight-normal);
   cursor: pointer;
-  max-width: 160px;
+  max-width: var(--size-xs);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1518,27 +2438,6 @@
 .cluster-chip--exemplar {
   background: var(--rp-color-accent);
   font-weight: var(--font-weight-semibold);
-}
-
-/* Topics */
-.topic-button {
-  background: none;
-  border: none;
-  cursor: pointer;
-  padding: var(--space-1) 0;
-  font: inherit;
-  color: inherit;
-  text-align: left;
-  width: 100%;
-}
-
-.topic-caret {
-  display: inline-block;
-  width: 1.2em;
-}
-
-.topic-member {
-  padding: var(--space-1) 0;
 }
 
 /* === SKILLS PAGE (prompt card) ========================================== */
