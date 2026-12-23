@@ -22,7 +22,6 @@ and so an incomplete backend fails at construction, not at first use.
 """
 
 import abc
-import hashlib
 import json
 import os
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -31,6 +30,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, Optional
 
 from pydantic import ValidationError
 
+from .._content_hash import content_hash_for
 from ..build_state import BuildState
 from ..errors import CapabilityUnavailableError, ProfileLoadError, ProfileWriteError
 from ..schema import (
@@ -421,7 +421,8 @@ class ArtifactStorage(abc.ABC):
 
     @abc.abstractmethod
     def content_hash(self) -> str:
-        """``sha256:<hex>`` over canonical document + NUL + soul.
+        """``sha256:<hex>`` over the canonical document, the SOUL text and the
+        expertise narrative (:func:`researcher_profiles._content_hash.content_hash_for`).
 
         That is exactly the surface a patch can touch, so it is a correct
         staleness signal. Derived, so there is no writer.
@@ -681,14 +682,12 @@ class DirectoryArtifactStorage(ArtifactStorage):
     def content_hash(self) -> str:
         """Recomputed on every call.
 
-        A SOUL read failure propagates: a digest over half its surface would
-        report a changed profile as fresh forever.
+        A SOUL or narrative read failure propagates: a digest over part of its
+        surface would report a changed profile as fresh forever.
         """
-        h = hashlib.sha256()
-        h.update(canonical_dumps(self.load_persisted_document()).encode("utf-8"))
-        h.update(b"\x00")
-        h.update((self.load_soul() or "").encode("utf-8"))
-        return f"sha256:{h.hexdigest()}"
+        return content_hash_for(
+            self.load_persisted_document(), self.load_soul() or "", self.load_expertise() or ""
+        )
 
     # Persona documents
 
