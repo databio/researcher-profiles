@@ -1,5 +1,5 @@
 /**
- * A page's contents, in its sidebar (`SideNav`): a "Contents" heading over
+ * A page's contents, in its sidebar (`SideNav`): a "Sections" heading over
  * links to the page's sections, each with its parts nested under it, and the
  * one being read marked. A profile's View lists its article; a host's other
  * pages list their own headings (`useHeadingContents`).
@@ -48,7 +48,7 @@ export function Contents({ items }: { items: ContentsItem[] }) {
       {items.length > 0 ? (
         <nav aria-labelledby={titleId}>
           <h2 id={titleId} className="side-nav__heading">
-            Contents
+            Sections
           </h2>
           <ul className="side-nav__list">
             {items.map((s) => (

@@ -517,7 +517,7 @@
   margin: 0 0 var(--space-2);
   padding: 0 var(--space-4);
   font-size: var(--font-size-base);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-bold);
   color: rgb(var(--color-text));
 }
 
@@ -572,7 +572,7 @@
 .page-tabs {
   display: flex;
   justify-content: center;
-  margin-bottom: var(--space-2);
+  margin-bottom: var(--space-4);
 }
 
 .page-tabs__list,
@@ -620,6 +620,22 @@
   background: rgb(var(--color-surface));
   color: rgb(var(--color-accent));
   box-shadow: var(--shadow-sm);
+}
+
+/* What waits on a tab (suggestions): a small counter in the strip's own grays
+   and the tab's own text color, so it reads as part of the tab. A tint of the
+   text, so it is a shade darker than the strip on a closed tab and a light
+   gray on the open, white one. */
+.page-tabs__count {
+  min-width: calc(var(--space-4) + var(--space-1));
+  padding: 0 calc(var(--space-1) * 1.5);
+  border-radius: var(--radius-full);
+  background: rgba(var(--color-text), 0.08);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  text-align: center;
 }
 
 .page-tabs__menu {
@@ -732,10 +748,24 @@ h3.section__title {
   font-size: var(--font-size-base);
 }
 
-/* A heading's description sits close under it: it belongs to the heading, not
+/* A section heading with its actions (Add, Create) on the right. */
+.section__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: var(--space-2);
+}
+
+.section__head > .section__title {
+  margin-bottom: 0;
+}
+
+/* A heading's description sits right under it: it belongs to the heading, not
    to what follows. */
-.section__title:has(+ .help-text) {
-  margin-bottom: var(--space-1);
+.section__title:has(+ .help-text),
+.section__head:has(+ .help-text) {
+  margin-bottom: 0;
 }
 
 /* Small muted text under a heading, a field or a table: what it is for. */

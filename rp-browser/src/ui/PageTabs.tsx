@@ -12,7 +12,7 @@ export interface PageTab {
   id: string;
   label: string;
   to: string;
-  /** Something waiting on the page (suggestions), shown as a badge above 0. */
+  /** Something waiting on the page (suggestions), shown as a small counter above 0. */
   count?: number;
 }
 
@@ -30,7 +30,7 @@ export function PageTabs({ tabs, active, label }: { tabs: PageTab[]; active: str
               aria-current={t.id === active ? "page" : undefined}
             >
               {t.label}
-              {(t.count ?? 0) > 0 && <span className="badge badge--warn">{t.count}</span>}
+              {(t.count ?? 0) > 0 && <span className="page-tabs__count">{t.count}</span>}
             </Link>
           </li>
         ))}

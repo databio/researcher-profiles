@@ -119,7 +119,7 @@ async function render(page: ReactNode, inLayout = false, path = "/p"): Promise<H
   return container;
 }
 
-/** The Contents: the nav its "Contents" heading names. */
+/** The Contents: the nav its "Sections" heading names. */
 const contentsOf = (el: HTMLElement) => el.querySelector(".side-nav__heading")?.closest("nav") ?? null;
 
 // No interests and no papers, so neither section shows.
@@ -184,7 +184,7 @@ describe("ProfilePage", () => {
     try {
       const el = await render(<ProfilePage url={BASE} />);
       const contents = contentsOf(el) as HTMLElement;
-      expect(contents.querySelector("h2")?.textContent).toBe("Contents");
+      expect(contents.querySelector("h2")?.textContent).toBe("Sections");
       const identity = contents.querySelector('a[href="#identity"]')?.closest("li");
       const parts = [...(identity?.querySelectorAll(":scope > ul a") ?? [])].map((a) => [
         a.textContent,

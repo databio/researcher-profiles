@@ -48,7 +48,7 @@ describe("PageTabs", () => {
     expect(links.map((a) => a.getAttribute("href"))).toEqual(["/p", "/p/suggestions", "/p/history"]);
     expect(links[0].getAttribute("aria-current")).toBe("page");
     expect(links[1].getAttribute("aria-current")).toBeNull();
-    expect(links[1].querySelector(".badge")?.textContent).toBe("2");
+    expect(links[1].querySelector(".page-tabs__count")?.textContent).toBe("2");
   });
 
   it("goes to the page picked from the phone's select", () => {

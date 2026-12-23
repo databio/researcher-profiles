@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * A page's contents in its sidebar (Contents): a "Contents" heading over the
+ * A page's contents in its sidebar (Contents): a "Sections" heading over the
  * sections and their parts; with nothing to list, the sidebar still holds a
  * child, so its column stays; and a host page's contents read off its own
  * headings as they appear (useHeadingContents).
@@ -50,7 +50,7 @@ describe("Contents", () => {
         ]}
       />,
     );
-    expect(side.querySelector("h2")?.textContent).toBe("Contents");
+    expect(side.querySelector("h2")?.textContent).toBe("Sections");
     expect([...side.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual([
       "#overview",
       "#identity",
