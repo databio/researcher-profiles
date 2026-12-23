@@ -40,7 +40,6 @@ export interface CentroidData {
   vectors: Float32Array;
   dim: number;
   order: string[];
-  probe?: { text: string; vector: number[] };
 }
 
 export interface FailedFetch {
@@ -279,7 +278,7 @@ export function mergeCentroidSets(
       });
     }
     const vectors = buf.slice(0, order.length * dim);
-    merged.set(spec, { vectors, dim, order, probe: same.find((p) => p.probe)?.probe });
+    merged.set(spec, { vectors, dim, order });
   }
   return merged;
 }
@@ -290,7 +289,6 @@ function setCentroids(
   vectors: Float32Array,
   dim: number,
   order: string[],
-  probe?: { text: string; vector: number[] },
 ) {
   const expected = order.length * dim * 4;
   if (vectors.byteLength !== expected) {
@@ -316,7 +314,7 @@ function setCentroids(
     });
     return;
   }
-  bySource.set(sourceUrl, { vectors, dim, order, probe });
+  bySource.set(sourceUrl, { vectors, dim, order });
   const centroidSets = new Map(state.centroidSets);
   centroidSets.set(backendSpec, bySource);
   setState({ centroidSets, centroids: mergeCentroidSets(centroidSets) });

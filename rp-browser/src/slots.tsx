@@ -89,10 +89,12 @@ export interface ShellSlots {
   nav: ReactNode | null;
   /** The account corner (identity, sign in, sign out), in the rail's footer. */
   headerRight: ReactNode;
-  /** Show the Browse sources sidebar (source URLs, search tiers). */
+  /** Show the Browse sources sidebar (the source URLs). */
   showSources: boolean;
   /** Replaces the built-in zero-profile screen in Browse and the analysis views. */
   emptyScreen: ReactNode;
+  /** What Search shows under its box while the box is empty; nothing when unset. */
+  searchIdle: ReactNode;
   /** A logo and lede for the landing page's hero. */
   homeHero: HomeHero | null;
   /** Replaces the landing page's calls to action. */
@@ -129,6 +131,7 @@ const EMPTY: ShellSlots = {
   headerRight: null,
   showSources: true,
   emptyScreen: null,
+  searchIdle: null,
   homeHero: null,
   homeActions: null,
   homeRedirect: null,

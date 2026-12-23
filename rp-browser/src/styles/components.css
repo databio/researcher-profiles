@@ -1534,33 +1534,6 @@ textarea.input,
   white-space: nowrap;
 }
 
-/* === PROGRESS BAR ======================================================= */
-
-.progress {
-  margin-bottom: var(--space-4);
-}
-
-.progress__label {
-  font-size: var(--font-size-sm);
-  color: var(--rp-color-muted);
-  margin-bottom: var(--space-1);
-}
-
-.progress__bar {
-  height: calc(var(--space-1) * 1.5);
-  background: var(--rp-color-surface-sunken);
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-}
-
-.progress__fill {
-  width: var(--progress, 0%);
-  height: 100%;
-  background: var(--rp-color-accent-solid);
-  border-radius: var(--radius-sm);
-  transition: width 0.15s ease;
-}
-
 /* === SEARCH RESULTS ===================================================== */
 
 .result-list {
@@ -1606,12 +1579,6 @@ textarea.input,
 
 .result-list__name {
   font-weight: var(--font-weight-medium);
-}
-
-.result-list__score {
-  font-size: var(--font-size-xs);
-  color: var(--rp-color-muted);
-  font-variant-numeric: tabular-nums;
 }
 
 .result-list__meta {
@@ -2273,30 +2240,6 @@ textarea.input,
   font-size: var(--font-size-lg);
   margin: 0 0 var(--space-3);
   color: var(--rp-color-fg);
-}
-
-.search__toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-size: var(--font-size-sm);
-  cursor: pointer;
-  color: var(--rp-color-fg);
-}
-
-.search__group-header {
-  font-size: var(--font-size-base);
-  margin: 0 0 var(--space-2);
-  color: var(--rp-color-fg);
-}
-
-.search__tier-notice {
-  font-size: var(--font-size-sm);
-  color: var(--rp-color-muted);
-  padding: var(--space-2) var(--space-3);
-  background: var(--rp-color-surface-sunken);
-  border-radius: var(--radius-md);
-  margin-bottom: var(--space-2);
 }
 
 /* === PAGE-LEVEL SHARED (clusters) ======================================= */

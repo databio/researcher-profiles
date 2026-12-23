@@ -1,11 +1,5 @@
 import { describe, it, expect } from "vitest";
-import {
-  cosine,
-  rankAgainst,
-  mmrDiversify,
-  kmeans,
-  type ScoredItem,
-} from "../src/vec/ops";
+import { cosine, kmeans } from "../src/vec/ops";
 
 // Helper: build a unit vector along axis `i` in `dim` dimensions.
 function basisVec(dim: number, i: number): Float32Array {
@@ -42,76 +36,6 @@ describe("cosine", () => {
     const a = new Float32Array([1, 0, 0]);
     const b = new Float32Array([1, 0]);
     expect(() => cosine(a, b)).toThrow("dimension mismatch");
-  });
-});
-
-describe("rankAgainst", () => {
-  const dim = 3;
-  // 4 unit vectors: [1,0,0], [0,1,0], [0,0,1], normalized [1,1,0]
-  const row0 = basisVec(dim, 0);                           // index 0
-  const row1 = basisVec(dim, 1);                           // index 1
-  const row2 = basisVec(dim, 2);                           // index 2
-  const row3 = normalize(new Float32Array([1, 1, 0]));     // index 3
-
-  const matrix = new Float32Array([...row0, ...row1, ...row2, ...row3]);
-
-  it("returns items sorted descending by score", () => {
-    const query = basisVec(dim, 0); // closest to row0, then row3
-    const results = rankAgainst(query, matrix, dim, 4);
-    for (let i = 1; i < results.length; i++) {
-      expect(results[i - 1].score).toBeGreaterThanOrEqual(results[i].score);
-    }
-    expect(results[0].index).toBe(0); // exact match
-  });
-
-  it("returns at most k items", () => {
-    const query = basisVec(dim, 0);
-    const results = rankAgainst(query, matrix, dim, 2);
-    expect(results).toHaveLength(2);
-  });
-
-  it("throws when query dim differs from group dim", () => {
-    const wrongQuery = new Float32Array([1, 0]);
-    expect(() => rankAgainst(wrongQuery, matrix, dim, 2)).toThrow(
-      "does not match group dim",
-    );
-  });
-});
-
-describe("mmrDiversify", () => {
-  const dim = 3;
-  const row0 = basisVec(dim, 0);
-  const row1 = normalize(new Float32Array([1, 0.1, 0])); // very similar to row0
-  const row2 = basisVec(dim, 1);                          // orthogonal to row0
-  const row3 = basisVec(dim, 2);                          // orthogonal to both
-
-  const matrix = new Float32Array([...row0, ...row1, ...row2, ...row3]);
-
-  const scored: ScoredItem[] = [
-    { index: 0, score: 1.0 },
-    { index: 1, score: 0.99 },
-    { index: 2, score: 0.5 },
-    { index: 3, score: 0.3 },
-  ];
-
-  it.each([
-    { name: "returns fewer items than input when k < input.length", k: 2, len: 2 },
-    { name: "returns input unchanged when k >= input.length", k: 10, len: 4 },
-  ])("$name", ({ k, len }) => {
-    expect(mmrDiversify(scored, matrix, dim, k, 0.5)).toHaveLength(len);
-  });
-
-  it("first item is always the highest scored", () => {
-    const result = mmrDiversify(scored, matrix, dim, 3, 0.5);
-    expect(result[0].index).toBe(0);
-  });
-
-  it("with low lambda, promotes diverse items over similar ones", () => {
-    // lambda=0 → pure diversity; row1 is very similar to row0, so row2 or row3
-    // should be picked before row1
-    const result = mmrDiversify(scored, matrix, dim, 2, 0.0);
-    expect(result[0].index).toBe(0);
-    expect(result[1].index).not.toBe(1); // row1 is too similar to row0
   });
 });
 

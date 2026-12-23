@@ -4,8 +4,6 @@ A serverless single-page application with two functions:
 
 1. Browser: ingest profile list documents or collection bundles, resolve
    manifests, browse / filter / cluster / search profiles from many origins.
-   Free-text search runs entirely client-side (transformers.js loads
-   all-MiniLM-L6-v2 in the page, no server needed).
 
 2. Validator: paste a URL, fetch it from the browser, and report what is
    broken. CORS is the number-one practical blocker and it fails invisibly to
@@ -22,46 +20,15 @@ npm run dev          # Vite dev server on http://localhost:5185
 To test against locally-published profiles, run `rp render` and `rp site`
 first, then serve the output directory and add it as a source in the explorer.
 
-## Search capability tiers
-
-Not every source supports every feature. The explorer resolves a capability
-tier per comparison group (profiles sharing the same `backend_spec`):
-
-| Tier | Condition | Features |
-|------|-----------|----------|
-| 1 (local) | `st:all-MiniLM-L6-v2` + probe verified | Full free-text search in the page |
-| 2 (vector-only) | Embeddings present, different backend or probe not yet run | "Similar to this profile", clusters, topics |
-| 3 (no embeddings) | No embedding data | Inventory, filter, sort, substring search |
-
-A published profile without a probe in its `embeddings/index.json` is not
-Searchable (tier 1). The probe is a fixed sentence embedded by the publisher;
-the explorer verifies local model compatibility by cosine-comparing its own
-embedding against the publisher's vector (>0.99 = verified, 0.9-0.99 =
-degraded, <0.9 = incompatible).
-
-When multiple groups exist and the query is free-text, results render as
-separate labeled sections; scores are never merged across groups.
-
-## Self-hosted model
-
-The ~23 MB quantized ONNX model is self-hosted under `public/models/` so the
-app has no third-party runtime dependency and works offline. After a fresh
-clone:
-
-```bash
-npm run fetch:model  # downloads model files into public/models/ (gitignored)
-```
-
-The ONNX runtime WASM files (`ort-wasm-simd-threaded.asyncify.{wasm,mjs}`)
-are served from `/ort/` by `vite-plugin-static-copy`, in dev and in the build.
-This happens automatically; there is no manual step.
-
-Set `VITE_RP_ALLOW_REMOTE_MODELS=1` to pull from the Hub instead.
 `VITE_RP_APP_NAME` sets the title shown in the page shell (default
-"Researcher Profile Browser"). The model
-load path is lazy and failure-tolerant: the app builds and runs without any
-model present in `public/models/`; search is unavailable until the model
-loads.
+"Researcher Profile Browser").
+
+## Embeddings
+
+Profiles that share a `backend_spec` form a comparison group. Within a group,
+"similar to this profile", clusters and topics work; scores are never compared
+across groups. Without embeddings, the inventory, filters, sort and the name
+search still work.
 
 ## Document validation
 
@@ -124,6 +91,7 @@ and the defaults are the standalone app:
 | `headerRight` | The right-hand header cluster (identity, sign in, sign out). |
 | `showSources` | Whether Browse shows its sources sidebar (default on). |
 | `emptyScreen` | The zero-profile screen in Browse and the analysis views. |
+| `searchIdle` | What Search shows under its box while the box is empty. |
 | `homeHero` | A logo and lede for the landing page. |
 | `homeActions` | The landing page's calls to action. |
 | `homeRedirect` | Where the landing page sends the visitor instead. |

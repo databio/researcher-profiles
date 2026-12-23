@@ -94,7 +94,6 @@ interface EmbeddingIndexShape {
   dim: number;
   count: number;
   rows: (string | number)[];
-  probe?: { text: string; vector: number[] };
 }
 
 interface ManifestShape {
@@ -168,7 +167,6 @@ async function ingestRegistry(
             parsed.vectors,
             idx.dim,
             order,
-            idx.probe,
           );
         } catch {
           // Blob parse failure: centroids unavailable but cards still work.

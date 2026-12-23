@@ -191,6 +191,22 @@ describe("Search", () => {
     );
     expect(people).toEqual(["Ann Lee"]);
   });
+
+  it("lists no one before you type, and shows the host's picks there instead", async () => {
+    useStore.setState({ cards: [card("ann", "Ann Lee", { field: "Genomics" }), card("bob", "Bob Ray")] });
+    let el = await render({}, "/search");
+    expect(el.querySelector('section[aria-label="People"]')).toBeNull();
+    expect(el.textContent).not.toContain("Ann Lee");
+    act(() => root?.unmount());
+    root = null;
+    el = await render({ searchIdle: <p data-testid="picks">Picks</p> }, "/search");
+    expect(el.querySelector('[data-testid="picks"]')).not.toBeNull();
+    act(() => root?.unmount());
+    root = null;
+    el = await render({ searchIdle: <p data-testid="picks">Picks</p> }, "/search?q=genom");
+    expect(el.querySelector('[data-testid="picks"]')).toBeNull();
+    expect(el.querySelector('section[aria-label="People"]')?.textContent).toContain("Ann Lee");
+  });
 });
 
 describe("Browse", () => {

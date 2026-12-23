@@ -1,8 +1,6 @@
 import { useStore, persistSources } from "../store";
 import type { SourceEntry } from "../store";
-import { useState, useMemo } from "react";
-import { getGroups } from "../model/groups";
-import { resolveTier } from "../model/strategy";
+import { useState } from "react";
 import { Copyable } from "./Copyable";
 
 const KIND_LABEL: Record<SourceEntry["kind"], string> = {
@@ -23,22 +21,9 @@ function shortLabel(url: string): string {
   }
 }
 
-const TIER_LABEL: Record<number, string> = {
-  1: "Tier 1: full search",
-  2: "Tier 2: similarity only",
-  3: "Tier 3: no embeddings",
-};
-
 export function SourcesPanel() {
-  const { sources, cards } = useStore();
+  const { sources } = useStore();
   const [input, setInput] = useState("");
-
-  const tierBySpec = useMemo(() => {
-    const groups = getGroups();
-    const m = new Map<string | null, number>();
-    for (const g of groups) m.set(g.backendSpec, resolveTier(g).tier);
-    return m;
-  }, [cards]);
 
   function handleAdd() {
     const url = input.trim();
@@ -128,15 +113,7 @@ export function SourcesPanel() {
                 )}
                 {s.status === "ready" && (
                   <div className="sources__meta">
-                    {s.backendSpec ? (
-                      <>
-                        <code>{s.backendSpec}</code>
-                        {" · "}
-                        {TIER_LABEL[tierBySpec.get(s.backendSpec) ?? 3]}
-                      </>
-                    ) : (
-                      TIER_LABEL[3]
-                    )}
+                    {s.backendSpec ? <code>{s.backendSpec}</code> : "No embeddings"}
                   </div>
                 )}
               </li>

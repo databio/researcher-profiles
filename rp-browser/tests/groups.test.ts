@@ -56,22 +56,6 @@ describe("getGroups", () => {
     expect(g.hasCentroids).toBe(true);
     expect(g.dim).toBe(3);
   });
-
-  it("passes probe from centroids to group", () => {
-    useStore.addCards([card("a", "st:all-MiniLM-L6-v2")]);
-    const probe = { text: "test", vector: [0.1, 0.2, 0.3] };
-    useStore.setCentroids(
-      SRC,
-      "st:all-MiniLM-L6-v2",
-      new Float32Array([1, 0, 0]),
-      3,
-      ["a"],
-      probe,
-    );
-
-    const g = getGroups().find((g) => g.backendSpec === "st:all-MiniLM-L6-v2")!;
-    expect(g.probe).toEqual(probe);
-  });
 });
 
 describe("getCentroidsForGroup", () => {
