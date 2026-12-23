@@ -1,14 +1,14 @@
 import { useEffect, useId, useState, useCallback, useMemo, useRef, type ReactNode } from "react";
-import { ProfileArticle, articleSections, type HostSection } from "@rp/ui-lib";
+import { ProfileArticle, articleSections, shownWhenEmpty, type HostSection } from "@rp/ui-lib";
 import type { ProfileDetail, PaperEntry } from "@rp/ui-lib/types";
-import { documentUrl, fulltextUrl, loadManifest, type ResolvedProfile } from "../model/manifest";
+import { clearManifestCache, documentUrl, fulltextUrl, loadManifest, type ResolvedProfile } from "../model/manifest";
 import { getProfileDetail, getProfilePapers, getPaperSummary } from "../model/dataLayer";
 import { useStore } from "../store";
 import { cosine } from "../vec/ops";
 import { Loading } from "./Loading";
 import { Contents } from "./Contents";
 import { Copyable } from "./Copyable";
-import { useShellSlots, type ProfileTabContext } from "../slots";
+import { useShellSlots, type ProfileEditContext, type ProfileEditing, type ProfileTabContext } from "../slots";
 import { CopyButton, talkToProfilePrompt } from "./Skills";
 import { createPortal } from "react-dom";
 import { Link, useSearchParams } from "react-router";
@@ -35,6 +35,9 @@ interface ProfilePageProps {
   /** Shown above the article. */
   lead?: ReactNode;
 }
+
+/** No host editing: the read-only shell. */
+const noEditing = (_ctx: ProfileEditContext): ProfileEditing | null => null;
 
 /**
  * A profile as one article (`ProfileArticle`), read top to bottom. The page's
@@ -72,11 +75,26 @@ export function ProfilePage({ url: urlProp, section, lead }: ProfilePageProps = 
   const tabCtx = { url, slug: detail?.slug ?? null, rid: detail?.rid ?? null, sameOrigin };
   const extraTabs = slots.profileTabs.filter((t) => t.enabled(tabCtx));
 
+  // A reload after the host saves a section: the same profile again, read
+  // fresh, drawn in place without the loading state.
+  const [reloads, setReloads] = useState(0);
+  const reload = useCallback(() => {
+    clearManifestCache();
+    setReloads((n) => n + 1);
+  }, []);
+  // The slot is fixed for the shell's life, so this is the same hook (or none) on every render.
+  const useEditing = slots.useProfileEditing ?? noEditing;
+  const editing = useEditing({ ...tabCtx, reload });
+  const shownUrl = useRef<string | null>(null);
+
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setError(null);
-    setResolved(null);
+    const again = url !== "" && shownUrl.current === url;
+    if (!again) {
+      setLoading(true);
+      setError(null);
+      setResolved(null);
+    }
     if (!url) {
       // Still waiting on a source to resolve a slug, or nothing to resolve.
       setDetail(null);
@@ -97,6 +115,9 @@ export function ProfilePage({ url: urlProp, section, lead }: ProfilePageProps = 
         setDetail(d);
         setPapers(p);
         setResolved(manifest);
+        // A reload that works clears what a failed one said.
+        setError(null);
+        shownUrl.current = url;
       } catch (e) {
         if (!cancelled) setError(String(e));
       } finally {
@@ -105,7 +126,7 @@ export function ProfilePage({ url: urlProp, section, lead }: ProfilePageProps = 
     })();
 
     return () => { cancelled = true; };
-  }, [url, refError]);
+  }, [url, refError, reloads]);
 
   const loadSummary = useCallback(
     (paperId: string) =>
@@ -162,9 +183,14 @@ export function ProfilePage({ url: urlProp, section, lead }: ProfilePageProps = 
         ]
       : []),
   ];
-  const sections = detail ? articleSections(detail, hostSections, papers) : [];
-  // Scroll to the section the URL names, once per profile.
+  const sections = detail
+    ? articleSections(detail, hostSections, papers, shownWhenEmpty(editing?.sectionHook))
+    : [];
+  // Scroll to the section the URL names, once per profile. A part the host
+  // adds (editing) can arrive after the article, so a miss tries again when
+  // the host's hold changes.
   const scrolledFor = useRef<string | null>(null);
+  const sectionHook = editing?.sectionHook;
   useEffect(() => {
     if (!detail || loading) return;
     const hash = decodeURIComponent(window.location.hash.slice(1));
@@ -173,9 +199,11 @@ export function ProfilePage({ url: urlProp, section, lead }: ProfilePageProps = 
     const id = OLD_IDS[asked] ?? asked;
     const key = `${url}#${id}`;
     if (scrolledFor.current === key) return;
+    const target = document.getElementById(id);
+    if (!target) return;
     scrolledFor.current = key;
-    document.getElementById(id)?.scrollIntoView?.({ block: "start" });
-  }, [detail, loading, section, url]);
+    target.scrollIntoView?.({ block: "start" });
+  }, [detail, loading, section, url, sectionHook]);
 
   const address = url ? documentUrl(url) : ref;
 
@@ -198,6 +226,7 @@ export function ProfilePage({ url: urlProp, section, lead }: ProfilePageProps = 
             </>
           }
           hostSections={hostSections}
+          sectionHook={editing?.sectionHook}
           aboutRows={[
             {
               label: "Data file",
@@ -215,6 +244,7 @@ export function ProfilePage({ url: urlProp, section, lead }: ProfilePageProps = 
                 </Link>
               ),
             },
+            ...(editing?.aboutRows ?? []),
           ]}
         />
       )}

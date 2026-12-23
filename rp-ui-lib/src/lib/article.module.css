@@ -154,6 +154,55 @@
   line-height: 1.25;
 }
 
+/* A heading with the host's action at its right end: the row takes the
+   heading's rule and spacing. */
+.head {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+  margin: 0 0 1.25rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--rp-border);
+}
+
+.head > .h2 {
+  flex: 1;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* The header's name line carries no rule. */
+.hero .head {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.hero .head > .name {
+  flex: 1;
+}
+
+.headAction {
+  flex: none;
+}
+
+/* A body in the header's place, its action at the right. */
+.headerBody {
+  display: flex;
+  align-items: flex-start;
+  gap: 1rem;
+}
+
+.headerBodyMain {
+  flex: 1;
+  min-width: 0;
+}
+
+.headerBody + .section {
+  margin-top: 2rem;
+}
+
 .count {
   font-size: var(--font-size-base, 1rem);
   font-weight: 400;
@@ -216,7 +265,9 @@
 }
 
 .h2 + .h3,
-.h2 + div > .h3:first-child {
+.h2 + div > .h3:first-child,
+.head + .h3,
+.head + div > .h3:first-child {
   margin-top: 0;
 }
 

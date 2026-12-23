@@ -68,7 +68,7 @@ exports make that possible, and they are the whole contract:
 
 ```ts
 import { mountApp } from "./mount";
-import { ShellSlotsProvider } from "./shell/slots";
+import { ShellSlotsProvider } from "./slots";
 
 mountApp(document.getElementById("root")!, {
   routes: myRoutes,                       // mounted inside the shell layout
@@ -85,10 +85,11 @@ and the defaults are the standalone app:
 
 | Slot | What it adds or replaces |
 |---|---|
-| `brand` | The logo and app name at the left of the header. |
-| `nav` | The links at the left of the header (Browse, Validate, Skills). Style links with `navClass` from `AppLayout`. |
-| `navExtras` | Extra links beside About, on the right of the header. |
-| `headerRight` | The right-hand header cluster (identity, sign in, sign out). |
+| `brand` | The logo and app name at the top of the left navigation. |
+| `navExtras` | Extra entries under About at the bottom of the left navigation. |
+| `railGroups` | Replaces the navigation's built-in groups (Browse; Tools: Validate, Skills). Their routes stay either way. |
+| `nav` | Older form of `railGroups`: free content in place of the built-in groups, used only when `railGroups` is unset. |
+| `headerRight` | The account corner (identity, sign in, sign out) at the foot of the navigation. |
 | `showSources` | Whether Browse shows its sources sidebar (default on). |
 | `emptyScreen` | The zero-profile screen in Browse and the analysis views. |
 | `searchIdle` | What Search shows under its box while the box is empty. |
@@ -96,9 +97,12 @@ and the defaults are the standalone app:
 | `homeActions` | The landing page's calls to action. |
 | `homeRedirect` | Where the landing page sends the visitor instead. |
 | `aboutNote` | A paragraph on the About page describing how this deployment is served. |
-| `profileTabs` | Extra tabs on a profile page, each with its own `enabled` predicate. |
+| `aboutIsLanding` | Shows the landing page at /about in place of the generic About. |
+| `profileTabs` | Extra sections at the end of a profile page, each with its own `enabled` predicate. |
 | `profileActions` | Controls in the profile header and on each Browse row (a Follow button, say). |
+| `useProfileEditing` | A hook the profile page calls on every render, giving the host a hold on each section and the header (an Edit button, an editor in place, rows in About this profile). |
 | `aiExtra` | Extra content in a profile's "Use with your AI" panel. |
+| `profilePath` | The host's own address for a profile, used by every link to one. |
 
 `pageOf(pathname)` in `src/router.ts` returns `null` for any path this app does
 not serve, including a host's own routes, so mounting under a host never lights

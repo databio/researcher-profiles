@@ -114,16 +114,26 @@ function LinkIcon({ kind }: { kind: LinkKind }) {
 export function ProfileHeader({
   metadata,
   actions,
+  edit,
 }: {
   metadata: ProfileMetadataPayload;
   actions?: ReactNode;
+  /** At the right end of the name's line, for example an Edit button. */
+  edit?: ReactNode;
 }) {
   const { job_title: title, affiliation } = profileFields(metadata);
   const role = title && affiliation ? `${title} at ${affiliation}` : (title ?? affiliation ?? "");
   const links = profileLinks(metadata);
   return (
     <header className={styles.hero}>
-      <h1 className={styles.name}>{metadata.name}</h1>
+      {edit ? (
+        <div className={styles.head}>
+          <h1 className={styles.name}>{metadata.name}</h1>
+          <div className={styles.headAction}>{edit}</div>
+        </div>
+      ) : (
+        <h1 className={styles.name}>{metadata.name}</h1>
+      )}
       {role && <p className={styles.role}>{role}</p>}
       {metadata.field && <p className={styles.field}>{metadata.field}</p>}
       {links.length > 0 && (

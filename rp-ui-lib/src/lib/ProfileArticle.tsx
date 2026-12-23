@@ -34,6 +34,25 @@ export interface HostSection extends ArticleSection {
   body: ReactNode;
 }
 
+/**
+ * A host's hold on one section (or `header`): what sits at the right end of
+ * its heading, what replaces its body, what it shows while empty, and what
+ * goes above and below the body. A section with an `empty` shows even when
+ * the profile has nothing for it. The header takes `action` and `body` only.
+ */
+export interface SectionHook {
+  /** At the right end of the heading, for example an Edit button. */
+  action?: ReactNode;
+  /** In place of the section's body, for example its editor. */
+  body?: ReactNode;
+  /** In place of the body while the profile has nothing for it. */
+  empty?: ReactNode;
+  /** Above the body, for example a status line. */
+  before?: ReactNode;
+  /** Below the body, for example a related form. */
+  after?: ReactNode;
+}
+
 /** One row of the About this profile table. */
 export interface AboutRow {
   label: string;
@@ -146,22 +165,35 @@ const OWN_SECTIONS: ArticleSection[] = [
   { id: "clinical", title: "Clinical" },
 ];
 
+/** The profile's own section ids, in page order. */
+const OWN_SECTION_IDS: string[] = OWN_SECTIONS.map((s) => s.id);
+
+/** The own sections a host shows even while empty: those it gives an empty state or a body. */
+export function shownWhenEmpty(sectionHook?: (id: string) => SectionHook | null): string[] {
+  if (!sectionHook) return [];
+  return OWN_SECTION_IDS.filter((id) => {
+    const h = sectionHook(id);
+    return !!h && (h.empty != null || h.body != null);
+  });
+}
+
 /**
  * The article's sections in page order, for a table of contents: the
- * profile's own that have something in them, then the host's, then About
- * this profile.
+ * profile's own that have something in them (or that `alsoEmpty` names),
+ * then the host's, then About this profile.
  */
 export function articleSections(
   detail: ProfileDetail,
   host: ArticleSection[] = [],
   papers: PaperEntry[] = [],
+  alsoEmpty: string[] = [],
 ): ArticleSection[] {
   const parts: Record<string, Subsection[]> = {
     expertise: markdownSubsections(detail.expertise, "expertise"),
     identity: markdownSubsections(detail.soul, "identity"),
   };
   return [
-    ...OWN_SECTIONS.filter((s) => has(s.id, detail, papers)).map((s) =>
+    ...OWN_SECTIONS.filter((s) => alsoEmpty.includes(s.id) || has(s.id, detail, papers)).map((s) =>
       parts[s.id]?.length ? { ...s, subsections: parts[s.id] } : s,
     ),
     ...host.map(({ id, title }) => ({ id, title })),
@@ -233,6 +265,8 @@ export interface ProfileArticleProps {
   aboutRows?: AboutRow[];
   /** Under the About this profile table. */
   footer?: ReactNode;
+  /** The host's hold on each section by id, and on the header as `header`. */
+  sectionHook?: (id: string) => SectionHook | null;
 }
 
 export function ProfileArticle({
@@ -244,9 +278,16 @@ export function ProfileArticle({
   hostSections = [],
   aboutRows = [],
   footer,
+  sectionHook,
 }: ProfileArticleProps) {
   const m = profileFields(detail.metadata) as Meta;
-  const sections = articleSections(detail, hostSections, papers);
+  const hooks = new Map<string, SectionHook>();
+  for (const id of ["header", ...OWN_SECTION_IDS]) {
+    const h = sectionHook?.(id);
+    if (h) hooks.set(id, h);
+  }
+  const alsoEmpty = shownWhenEmpty(sectionHook);
+  const sections = articleSections(detail, hostSections, papers, alsoEmpty);
   const cite: CiteLookup = useMemo(() => citeLookup(papers), [papers]);
 
   function body(id: string): ReactNode {
@@ -465,18 +506,47 @@ export function ProfileArticle({
     }
   }
 
+  // A header body replaces the whole header, name line included, so its
+  // action moves beside the body.
+  function header() {
+    const hook = hooks.get("header");
+    if (!hook?.body) return <ProfileHeader metadata={detail.metadata} actions={actions} edit={hook?.action} />;
+    if (!hook.action) return hook.body;
+    return (
+      <div className={styles.headerBody}>
+        <div className={styles.headerBodyMain}>{hook.body}</div>
+        <div className={styles.headAction}>{hook.action}</div>
+      </div>
+    );
+  }
+
   return (
     <article className={styles.article}>
-      <ProfileHeader metadata={detail.metadata} actions={actions} />
-      {sections.map((s) => (
-        <section key={s.id} id={s.id} className={styles.section}>
+      {header()}
+      {sections.map((s) => {
+        const hook = hooks.get(s.id);
+        const title = (
           <h2 className={styles.h2}>
             {s.title}
             {s.id === "publications" && papers.length > 0 && <span className={styles.count}>{papers.length}</span>}
           </h2>
-          {body(s.id)}
-        </section>
-      ))}
+        );
+        return (
+          <section key={s.id} id={s.id} className={styles.section}>
+            {hook?.action ? (
+              <div className={styles.head}>
+                {title}
+                <div className={styles.headAction}>{hook.action}</div>
+              </div>
+            ) : (
+              title
+            )}
+            {hook?.before}
+            {hook?.body ?? (has(s.id, detail, papers) ? body(s.id) : hook?.empty)}
+            {hook?.after}
+          </section>
+        );
+      })}
     </article>
   );
 }

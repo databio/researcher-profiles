@@ -69,6 +69,8 @@ vi.mock("../src/model/dataLayer", async (importOriginal) => {
 });
 
 const { ProfilePage } = await import("../src/ui/ProfilePage");
+const { ShellSlotsProvider } = await import("../src/slots");
+const dataLayer = await import("../src/model/dataLayer");
 const { ProfileData } = await import("../src/ui/ProfileData");
 const { AppLayout } = await import("../src/AppLayout");
 
@@ -124,6 +126,28 @@ const contentsOf = (el: HTMLElement) => el.querySelector(".side-nav__heading")?.
 const ORDER = ["overview", "experience", "expertise", "identity", "collaborators", "about"];
 
 describe("ProfilePage", () => {
+  it("clears a failed reload's error once a later reload works", async () => {
+    let reload: (() => void) | null = null;
+    const useProfileEditing = (ctx: { reload: () => void }) => {
+      reload = ctx.reload;
+      return null;
+    };
+    const el = await render(
+      <ShellSlotsProvider value={{ useProfileEditing }}>
+        <ProfilePage url={BASE} />
+      </ShellSlotsProvider>,
+    );
+    expect(el.querySelector("article h1")?.textContent).toBe("Jane Doe");
+    vi.mocked(dataLayer.getProfileDetail).mockRejectedValueOnce(new Error("offline"));
+    await act(async () => reload?.());
+    await act(async () => {});
+    expect(el.querySelector(".text-danger")?.textContent).toContain("offline");
+    await act(async () => reload?.());
+    await act(async () => {});
+    expect(el.querySelector(".text-danger")).toBeNull();
+    expect(el.querySelector("article h1")?.textContent).toBe("Jane Doe");
+  });
+
   it("renders the sections it has in order, with a contents link to each", async () => {
     const el = await render(<ProfilePage url={BASE} />);
     const ids = [...el.querySelectorAll("article > section")].map((s) => s.id);

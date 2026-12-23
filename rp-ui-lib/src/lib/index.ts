@@ -6,8 +6,8 @@
 export { ResearcherProfileViewer } from "./ResearcherProfileViewer";
 export type { ResearcherProfileViewerProps } from "./ResearcherProfileViewer";
 export { ProfileHeader, profileLinks } from "./ProfileHeader";
-export { ProfileArticle, articleSections } from "./ProfileArticle";
-export type { ArticleSection, HostSection, AboutRow, ProfileArticleProps } from "./ProfileArticle";
+export { ProfileArticle, articleSections, shownWhenEmpty } from "./ProfileArticle";
+export type { ArticleSection, HostSection, AboutRow, ProfileArticleProps, SectionHook } from "./ProfileArticle";
 export { PROVENANCE_LABELS, licenseLabel } from "./provenance";
 export { profileFields } from "./fields";
 export type { ProfileFields } from "./fields";

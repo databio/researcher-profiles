@@ -4,6 +4,7 @@
  * is empty by default, which is the standalone app.
  */
 import { createContext, useContext, type ComponentType, type ReactNode } from "react";
+import type { AboutRow, SectionHook } from "@rp/ui-lib";
 import { setHostProfilePath } from "./router";
 
 /** One entry in the left rail. */
@@ -38,6 +39,18 @@ export interface ProfileTabContext {
   rid: string | null;
   /** Whether that URL is served from this origin. */
   sameOrigin: boolean;
+}
+
+/** The profile page's context for a host that edits it: reload redraws the profile after a save. */
+export interface ProfileEditContext extends ProfileTabContext {
+  reload: () => void;
+}
+
+/** A host's hold on the profile's sections while it shows them (Edit buttons, editors). */
+export interface ProfileEditing {
+  sectionHook: (id: string) => SectionHook | null;
+  /** Rows the host adds at the end of About this profile. */
+  aboutRows?: AboutRow[];
 }
 
 export interface ProfileTabSlot {
@@ -113,6 +126,11 @@ export interface ShellSlots {
   profileTabs: ProfileTabSlot[];
   /** Controls a host renders in the profile header (for example a Follow button). */
   profileActions: ((ctx: ProfileTabContext) => ReactNode) | null;
+  /**
+   * A React hook the profile page calls on every render, giving the host a
+   * hold on each section and on the header. Null for a read-only shell.
+   */
+  useProfileEditing: ((ctx: ProfileEditContext) => ProfileEditing | null) | null;
   /** Extra content at the end of the profile page's "Use with your AI" panel. */
   aiExtra: ((ctx: ProfileTabContext) => ReactNode) | null;
   /**
@@ -139,6 +157,7 @@ const EMPTY: ShellSlots = {
   aboutIsLanding: false,
   profileTabs: [],
   profileActions: null,
+  useProfileEditing: null,
   aiExtra: null,
   profilePath: null,
 };
