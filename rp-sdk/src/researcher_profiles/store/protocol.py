@@ -564,7 +564,8 @@ class ProfileStore(Protocol):
         ...
 
     def content_hash(self, ref: str) -> str:
-        """``"sha256:<hex>"`` over the canonical document and the SOUL text.
+        """``"sha256:<hex>"`` over the canonical document, the SOUL text and the
+        expertise narrative.
 
         Refreshed inside the write unit before the pre-commit hooks run, so a
         hook sees post-write content. Identical across backends; see

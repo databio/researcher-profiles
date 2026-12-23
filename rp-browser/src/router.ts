@@ -8,14 +8,15 @@
  *   /p?u=<encodeURIComponent(url)> - profile detail (`u` may also be a slug,
  *                                    see `resolveProfileRef`)
  *   /clusters                      - cluster view
- *   /topics                        - topic view
  *   /search?q=...                  - free-text search
  *   /validate?u=<url>              - conformance validator
  *   /skills                        - agent skills (SKILL.md) directory
  *   /about                         - what a researcher profile is
  *
  * A host application that mounts this app adds its own routes on top; they are
- * not modelled here, and `pageOf` returns null for them.
+ * not modelled here, and `pageOf` returns null for them. A host may also give
+ * its own address for a profile (the `profilePath` shell slot); every profile
+ * link then goes there, and /p stays for the profiles it leaves alone.
  *
  * ?list=<url> on first load bootstraps a source before routing settles.
  */
@@ -27,11 +28,21 @@ export type Route =
   | { page: "browse" }
   | { page: "about" }
   | { page: "profile"; url: string }
+  | { page: "profileData"; url: string }
   | { page: "clusters" }
-  | { page: "topics" }
   | { page: "search"; query: string }
   | { page: "validate"; url: string }
   | { page: "skills" };
+
+// A host's own address for a profile, installed from the `profilePath` shell
+// slot. A module variable, like the registered router, because buildPath is
+// plain code that links and imperative navigation both call.
+let hostProfilePath: ((url: string) => string | null) | null = null;
+
+/** Install (or clear, with null) the host's profile address. ShellSlotsProvider calls this. */
+export function setHostProfilePath(fn: ((url: string) => string | null) | null): void {
+  hostProfilePath = fn;
+}
 
 /** The history-API path (with query where relevant) for a route. */
 export function buildPath(route: Route): string {
@@ -43,11 +54,11 @@ export function buildPath(route: Route): string {
     case "about":
       return "/about";
     case "profile":
-      return `/p?u=${encodeURIComponent(route.url)}`;
+      return hostProfilePath?.(route.url) ?? `/p?u=${encodeURIComponent(route.url)}`;
+    case "profileData":
+      return `/p/data?u=${encodeURIComponent(route.url)}`;
     case "clusters":
       return "/clusters";
-    case "topics":
-      return "/topics";
     case "search":
       return `/search?q=${encodeURIComponent(route.query)}`;
     case "validate":
@@ -70,10 +81,10 @@ export function pageOf(pathname: string): Route["page"] | null {
       return "browse";
     case "/p":
       return "profile";
+    case "/p/data":
+      return "profileData";
     case "/clusters":
       return "clusters";
-    case "/topics":
-      return "topics";
     case "/search":
       return "search";
     case "/validate":
@@ -92,9 +103,9 @@ export function isBrowsePage(page: Route["page"] | null): boolean {
   return (
     page === "browse" ||
     page === "clusters" ||
-    page === "topics" ||
     page === "search" ||
-    page === "profile"
+    page === "profile" ||
+    page === "profileData"
   );
 }
 

@@ -357,7 +357,7 @@ One profile, sized for this caller. Query `view=record` (default) or
 |---|---|---|
 | `slug` | string | |
 | `rid` | string \| null | The profile's identity: an ORCID or a `local:` id. |
-| `content_hash` | string \| null | `"sha256:<hex>"` over the document and the SOUL together. Send it back as `base_hash` on the next edit to get a `409` instead of overwriting somebody else's write. |
+| `content_hash` | string \| null | `"sha256:<hex>"` over the document, the SOUL and the expertise narrative together. Send it back as `base_hash` on the next edit to get a `409` instead of overwriting somebody else's write. |
 | `view` | `"record"` \| `"full"` | |
 | `fields` | object | The metadata. `record`: the common fields only, long lists as `{"top": [...], "total": n}` (interests: top 8 by weight as `{label, weight}`; career and training: 3 most recent), `career_stage` scalars, `paper_count`, `summary_count`; no JSON-LD plumbing. `full`: every field untrimmed. Never `has_part`/`subject_of` (see `/files`). |
 | `parts` | object | `soul`, `expertise`, `papers`: each `{available, bytes, approx_tokens}` or `{available: false, reason}` with `reason` one of `not_permitted`, `none`, `not_uploaded`. `files_withheld`: `{role: count}` of files this viewer may not read. |

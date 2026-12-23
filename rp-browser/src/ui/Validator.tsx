@@ -93,7 +93,7 @@ export function Validator() {
           </p>
           <div className="input-row mb-6">
             <input
-              className="input-row__field"
+              className="input input-row__field"
               type="url"
               placeholder="https://example.com/profiles/jane/"
               value={url}
@@ -119,7 +119,7 @@ export function Validator() {
           </p>
           <div className="input-row mb-4">
             <input
-              className="input-row__field"
+              className="input input-row__field"
               type="url"
               placeholder="Profile base URL (static API)"
               value={url}
@@ -129,7 +129,7 @@ export function Validator() {
           </div>
           <div className="input-row mb-6">
             <input
-              className="input-row__field"
+              className="input input-row__field"
               type="url"
               placeholder="API root, e.g. https://host/api/v1 (dynamic API)"
               value={apiRoot}

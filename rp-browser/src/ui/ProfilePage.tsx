@@ -1,60 +1,55 @@
-import { useEffect, useState, useCallback, useMemo } from "react";
-import {
-  ProfileHeader,
-  MetadataPanel,
-  MarkdownSection,
-  PapersList,
-  effectiveInterests,
-} from "@rp/ui-lib";
+import { useEffect, useId, useState, useCallback, useMemo, useRef, type ReactNode } from "react";
+import { ProfileArticle, articleSections, shownWhenEmpty, type HostSection } from "@rp/ui-lib";
 import type { ProfileDetail, PaperEntry } from "@rp/ui-lib/types";
-import {
-  documentUrl,
-  fulltextUrl,
-  loadManifest,
-  profileFiles,
-  type ResolvedProfile,
-} from "../model/manifest";
-import {
-  getProfileDetail,
-  getProfilePapers,
-  getPaperSummary,
-  getProfileEmbeddings,
-  type ProfileEmbeddings,
-} from "../model/dataLayer";
+import { clearManifestCache, documentUrl, fulltextUrl, loadManifest, type ResolvedProfile } from "../model/manifest";
+import { getProfileDetail, getProfilePapers, getPaperSummary } from "../model/dataLayer";
 import { useStore } from "../store";
 import { cosine } from "../vec/ops";
-import { EmbeddingsPanel } from "./EmbeddingsPanel";
-import { FilesPanel } from "./FilesPanel";
-import { InterestsPanel } from "./InterestsPanel";
+import { Loading } from "./Loading";
+import { Contents } from "./Contents";
 import { Copyable } from "./Copyable";
-import { useShellSlots, type ProfileTabContext } from "../slots";
+import { useShellSlots, type ProfileEditContext, type ProfileEditing, type ProfileTabContext } from "../slots";
 import { CopyButton, talkToProfilePrompt } from "./Skills";
+import { createPortal } from "react-dom";
 import { Link, useSearchParams } from "react-router";
-import { navigate, buildPath, resolveProfileRef } from "../router";
+import { buildPath, resolveProfileRef } from "../router";
 
-/**
- * The built-in tabs, plus whatever a host application adds through the
- * `profileTabs` shell slot, hence the open string half of the union.
- */
-type TabId =
-  | "overview"
-  | "expertise"
-  | "interests"
-  | "soul"
-  | "papers"
-  | "embeddings"
-  | "files"
-  | (string & {});
+/** Ids that old links still carry (the page's tabs, then its earlier sections), and where each lands now. */
+const OLD_IDS: Record<string, string> = {
+  summary: "overview",
+  background: "experience",
+  soul: "identity",
+  papers: "publications",
+  contact: "overview",
+  files: "about",
+  embeddings: "about",
+};
 
 interface ProfilePageProps {
   url?: string;
-  /** Controlled active sub-tab. When set (with onTabChange), the URL owns the tab. */
-  activeTab?: TabId;
-  /** Called when the user selects a tab. Its presence makes the component controlled. */
-  onTabChange?: (id: TabId) => void;
+  /**
+   * A section to scroll to once the profile loads: a section id, or an id an
+   * old link carries. The URL's hash, when there is one, wins.
+   */
+  section?: string;
+  /** Shown above the article. */
+  lead?: ReactNode;
 }
 
-export function ProfilePage({ url: urlProp, activeTab, onTabChange }: ProfilePageProps = {}) {
+/** No host editing: the read-only shell. */
+const noEditing = (_ctx: ProfileEditContext): ProfileEditing | null => null;
+
+/**
+ * A profile as one article (`ProfileArticle`), read top to bottom. The page's
+ * sidebar holds its contents (`Contents`) and nothing else: the sections and,
+ * under each, the parts its writing is divided into, marking the one in view.
+ * The sidebar's column is there from the first render, so the page keeps its
+ * width while the profile loads.
+ * Similar researchers is a section of the article, before About this profile.
+ * The profile's files and embeddings are a page of their own, linked from
+ * About this profile.
+ */
+export function ProfilePage({ url: urlProp, section, lead }: ProfilePageProps = {}) {
   const [searchParams] = useSearchParams();
   const ref = urlProp ?? searchParams.get("u") ?? "";
   const { centroids, cards: allCards, sources } = useStore();
@@ -67,21 +62,6 @@ export function ProfilePage({ url: urlProp, activeTab, onTabChange }: ProfilePag
   const [resolved, setResolved] = useState<ResolvedProfile | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const controlled = activeTab !== undefined && onTabChange !== undefined;
-  const [internalActive, setInternalActive] = useState<TabId>("overview");
-  const requestedTab = controlled ? activeTab! : internalActive;
-  const setTab = useCallback(
-    (id: TabId) => {
-      onTabChange?.(id);
-      if (!controlled) setInternalActive(id);
-    },
-    [onTabChange, controlled],
-  );
-
-  const [emb, setEmb] = useState<ProfileEmbeddings | null>(null);
-  const [embLoading, setEmbLoading] = useState(false);
-  const [embError, setEmbError] = useState<string | null>(null);
-  const [embRequested, setEmbRequested] = useState(false);
 
   const sameOrigin = useMemo(() => {
     try {
@@ -95,15 +75,26 @@ export function ProfilePage({ url: urlProp, activeTab, onTabChange }: ProfilePag
   const tabCtx = { url, slug: detail?.slug ?? null, rid: detail?.rid ?? null, sameOrigin };
   const extraTabs = slots.profileTabs.filter((t) => t.enabled(tabCtx));
 
+  // A reload after the host saves a section: the same profile again, read
+  // fresh, drawn in place without the loading state.
+  const [reloads, setReloads] = useState(0);
+  const reload = useCallback(() => {
+    clearManifestCache();
+    setReloads((n) => n + 1);
+  }, []);
+  // The slot is fixed for the shell's life, so this is the same hook (or none) on every render.
+  const useEditing = slots.useProfileEditing ?? noEditing;
+  const editing = useEditing({ ...tabCtx, reload });
+  const shownUrl = useRef<string | null>(null);
+
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    setError(null);
-    if (!controlled) setInternalActive("overview");
-    setResolved(null);
-    setEmb(null);
-    setEmbError(null);
-    setEmbRequested(false);
+    const again = url !== "" && shownUrl.current === url;
+    if (!again) {
+      setLoading(true);
+      setError(null);
+      setResolved(null);
+    }
     if (!url) {
       // Still waiting on a source to resolve a slug, or nothing to resolve.
       setDetail(null);
@@ -124,6 +115,9 @@ export function ProfilePage({ url: urlProp, activeTab, onTabChange }: ProfilePag
         setDetail(d);
         setPapers(p);
         setResolved(manifest);
+        // A reload that works clears what a failed one said.
+        setError(null);
+        shownUrl.current = url;
       } catch (e) {
         if (!cancelled) setError(String(e));
       } finally {
@@ -132,7 +126,7 @@ export function ProfilePage({ url: urlProp, activeTab, onTabChange }: ProfilePag
     })();
 
     return () => { cancelled = true; };
-  }, [url, refError]);
+  }, [url, refError, reloads]);
 
   const loadSummary = useCallback(
     (paperId: string) =>
@@ -145,59 +139,8 @@ export function ProfilePage({ url: urlProp, activeTab, onTabChange }: ProfilePag
     [resolved],
   );
 
-  const interests = useMemo(() => detail?.metadata.research_interests ?? [], [detail]);
-  const interestCount = useMemo(() => effectiveInterests(interests).length, [interests]);
-
-  const tabs = useMemo(() => {
-    if (!detail) return [] as { id: TabId; label: string }[];
-    const t: { id: TabId; label: string }[] = [{ id: "overview", label: "Overview" }];
-    // Content tabs always render, empty or not, so the structure stays legible.
-    t.push({ id: "expertise", label: "Expertise" });
-    t.push({ id: "interests", label: `Interests (${interestCount})` });
-    t.push({ id: "soul", label: "Research Identity" });
-    t.push({ id: "papers", label: `Publications (${papers.length})` });
-    t.push({ id: "embeddings", label: "Embeddings" });
-    t.push({ id: "files", label: "Files" });
-    for (const e of extraTabs) t.push({ id: e.id, label: e.label });
-    return t;
-  }, [detail, papers.length, extraTabs, interestCount]);
-
-  /**
-   * The tab actually displayed. A linked extra tab can be absent, so fall back
-   * to overview without rewriting the URL.
-   */
-  const resolvedActive = useMemo(
-    () => (tabs.some((t) => t.id === requestedTab) ? requestedTab : "overview"),
-    [tabs, requestedTab],
-  );
-
-  useEffect(() => {
-    if (resolvedActive !== "embeddings" || embRequested) return;
-    setEmbRequested(true);
-    let cancelled = false;
-    setEmbLoading(true);
-    setEmbError(null);
-    (async () => {
-      try {
-        const manifest = await loadManifest(url);
-        const e = await getProfileEmbeddings(manifest);
-        if (!cancelled) setEmb(e);
-      } catch (e) {
-        if (!cancelled) setEmbError(String(e));
-      } finally {
-        if (!cancelled) setEmbLoading(false);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [resolvedActive, embRequested, url]);
-
-  const files = useMemo(
-    () => (resolved ? profileFiles(resolved) : []),
-    [resolved],
-  );
-
   const similarProfiles = useMemo(() => {
-    const results: { name: string; base: string; score: number }[] = [];
+    const results: { name: string; base: string }[] = [];
     for (const [, data] of centroids) {
       const myIdx = data.order.indexOf(url);
       if (myIdx === -1) continue;
@@ -213,135 +156,162 @@ export function ProfilePage({ url: urlProp, activeTab, onTabChange }: ProfilePag
       for (const s of scored.slice(0, 5)) {
         const base = data.order[s.idx];
         const card = allCards.find((c) => c.base === base);
-        results.push({ name: card?.name ?? base, base, score: s.score });
+        results.push({ name: card?.name ?? base, base });
       }
       break;
     }
     return results;
   }, [url, centroids, allCards]);
 
+  const hostSections: HostSection[] = [
+    ...extraTabs.map((t) => ({ id: t.id, title: t.label, body: t.render(tabCtx) })),
+    ...(similarProfiles.length > 0
+      ? [
+          {
+            id: "similar",
+            title: "Similar researchers",
+            body: (
+              <ul className="similar-people">
+                {similarProfiles.map((sp) => (
+                  <li key={sp.base}>
+                    <Link to={buildPath({ page: "profile", url: sp.base })}>{sp.name}</Link>
+                  </li>
+                ))}
+              </ul>
+            ),
+          },
+        ]
+      : []),
+  ];
+  const sections = detail
+    ? articleSections(detail, hostSections, papers, shownWhenEmpty(editing?.sectionHook))
+    : [];
+  // Scroll to the section the URL names, once per profile. A part the host
+  // adds (editing) can arrive after the article, so a miss tries again when
+  // the host's hold changes.
+  const scrolledFor = useRef<string | null>(null);
+  const sectionHook = editing?.sectionHook;
+  useEffect(() => {
+    if (!detail || loading) return;
+    const hash = decodeURIComponent(window.location.hash.slice(1));
+    const asked = hash || section;
+    if (!asked) return;
+    const id = OLD_IDS[asked] ?? asked;
+    const key = `${url}#${id}`;
+    if (scrolledFor.current === key) return;
+    const target = document.getElementById(id);
+    if (!target) return;
+    scrolledFor.current = key;
+    target.scrollIntoView?.({ block: "start" });
+  }, [detail, loading, section, url, sectionHook]);
+
+  const address = url ? documentUrl(url) : ref;
+
   return (
     <div>
-      <div className="profile-chrome">
-        <span className="profile-chrome__label">Data file, for apps and AI tools:</span>
-        <span className="profile-chrome__origin">
-          <Copyable value={url ? documentUrl(url) : ref} title="Copy the data file's address">
-            {url ? documentUrl(url) : ref}
-          </Copyable>
-        </span>
-      </div>
-      {loading && <p>Loading profile...</p>}
+      <Contents items={sections.map((s) => ({ id: s.id, title: s.title, parts: s.subsections }))} />
+      {lead}
+      {loading && <Loading>Loading profile...</Loading>}
       {error && <p className="text-danger">{error}</p>}
       {detail && !loading && (
-        <div>
-          <ProfileHeader metadata={detail.metadata} />
-          {slots.profileActions?.(tabCtx)}
-          <UseWithAi ctx={tabCtx} />
-
-          <div className="tab-bar mt-5 mb-6" role="tablist">
-            {tabs.map((t) => (
-              <button
-                key={t.id}
-                role="tab"
-                aria-selected={resolvedActive === t.id}
-                className={`tab-bar__tab ${resolvedActive === t.id ? "tab-bar__tab--active" : ""}`}
-                onClick={() => setTab(t.id)}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="tab-bar__panel" role="tabpanel">
-            {resolvedActive === "overview" && (
-              <>
-                <MetadataPanel metadata={detail.metadata} />
-                {similarProfiles.length > 0 && (
-                  <div className="profile-similar">
-                    <h3 className="profile-similar__title">Similar Researchers</h3>
-                    <ul className="list-plain">
-                      {similarProfiles.map((sp) => (
-                        <li key={sp.base} className="profile-similar__item">
-                          <Link
-                            to={buildPath({ page: "profile", url: sp.base })}
-                            className="profile-similar__link"
-                          >
-                            {sp.name}
-                          </Link>
-                          <span className="profile-similar__score">
-                            {sp.score.toFixed(3)}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </>
-            )}
-            {resolvedActive === "expertise" &&
-              (detail.expertise?.trim() ? (
-                <MarkdownSection title="Expertise narrative" body={detail.expertise} />
-              ) : (
-                <p className="text-muted">No expertise narrative yet.</p>
-              ))}
-            {resolvedActive === "interests" && (
-              <InterestsPanel
-                entries={interests}
-                withheld={detail.withheld?.includes("research_interests")}
-              />
-            )}
-            {resolvedActive === "soul" &&
-              (detail.soul?.trim() ? (
-                <MarkdownSection title="Narrative voice (SOUL)" body={detail.soul} />
-              ) : (
-                <p className="text-muted">No research identity (SOUL) written yet.</p>
-              ))}
-            {resolvedActive === "papers" && (
-              <PapersList
-                papers={papers}
-                loadSummary={loadSummary}
-                fullTextHref={fullTextHref}
-              />
-            )}
-            {resolvedActive === "embeddings" && (
-              <EmbeddingsPanel loading={embLoading} error={embError} data={emb} />
-            )}
-            {resolvedActive === "files" && (
-              <>
-                <FilesPanel files={files} />
-                <p className="profile-format-check">
-                  <span className="text-subtle text-sm">
-                    Check that these files follow the researcher profile format. It changes nothing.
-                  </span>
-                  <button
-                    className="btn btn--ghost"
-                    onClick={() => navigate({ page: "validate", url: url || ref })}
-                  >
-                    Check the format
-                  </button>
-                </p>
-              </>
-            )}
-            {extraTabs.find((t) => t.id === resolvedActive)?.render(tabCtx)}
-          </div>
-        </div>
+        <ProfileArticle
+          detail={detail}
+          papers={papers}
+          loadSummary={loadSummary}
+          fullTextHref={fullTextHref}
+          actions={
+            <>
+              {slots.profileActions?.(tabCtx)}
+              <UseWithAiButton ctx={tabCtx} />
+            </>
+          }
+          hostSections={hostSections}
+          sectionHook={editing?.sectionHook}
+          aboutRows={[
+            {
+              label: "Data file",
+              value: (
+                <Copyable value={address} title="Copy the data file's address, for apps and AI tools">
+                  {address}
+                </Copyable>
+              ),
+            },
+            {
+              label: "Files",
+              value: (
+                <Link to={buildPath({ page: "profileData", url: url || ref })}>
+                  The files and embeddings behind this profile
+                </Link>
+              ),
+            },
+            ...(editing?.aboutRows ?? []),
+          ]}
+        />
       )}
     </div>
   );
 }
 
 /**
- * A closed-by-default panel with the Skills page's "Talk to a profile" prompt,
- * filled in with this profile, ready to paste into any AI assistant. A host
- * adds to it through the `aiExtra` slot.
+ * "Use with your AI" under the profile's links: opens the prompt below in a
+ * dialog. The native <dialog> moves focus in and back to the button on close,
+ * closes on Escape, and makes the page behind it inert; a click on the
+ * backdrop closes it too. The dialog sits at the end of the body, out of the
+ * article, so the article's styles for its buttons and links stay off it.
  */
-export function UseWithAi({ ctx }: { ctx: ProfileTabContext }) {
+export function UseWithAiButton({ ctx }: { ctx: ProfileTabContext }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const close = () => ref.current?.close();
+  return (
+    <>
+      <button
+        type="button"
+        className="btn"
+        aria-haspopup="dialog"
+        onClick={() => ref.current?.showModal()}
+      >
+        Use with your AI
+      </button>
+      {createPortal(
+        <dialog
+          ref={ref}
+          className="help-dialog ai-dialog"
+          aria-labelledby={titleId}
+          onClick={(e) => {
+            // The dialog box fills the element; a click outside it lands on the backdrop.
+            if (e.target === ref.current) close();
+          }}
+        >
+          <div className="help-dialog__body">
+            <UseWithAi ctx={ctx} titleId={titleId} />
+            <div className="help-dialog__footer">
+              <button type="button" className="btn" onClick={close}>
+                Close
+              </button>
+            </div>
+          </div>
+        </dialog>,
+        document.body,
+      )}
+    </>
+  );
+}
+
+/**
+ * What the "Use with your AI" dialog holds: the Skills page's "Talk to a
+ * profile" prompt, filled in with this profile and ready to paste into any AI
+ * assistant, then whatever the host adds through the `aiExtra` slot.
+ */
+function UseWithAi({ ctx, titleId }: { ctx: ProfileTabContext; titleId: string }) {
   const slots = useShellSlots();
   const prompt = talkToProfilePrompt(ctx.url);
   return (
-    <details className="ai-panel mt-4">
-      <summary className="ai-panel__summary">Use with your AI</summary>
-      <p className="text-subtle text-sm mb-2">
+    <>
+      <h3 id={titleId} className="help-dialog__title">
+        Use with your AI
+      </h3>
+      <p>
         Paste this into Claude, ChatGPT or any AI assistant that can read web
         pages. It will answer your questions as this researcher, citing their
         papers.
@@ -351,6 +321,6 @@ export function UseWithAi({ ctx }: { ctx: ProfileTabContext }) {
         <CopyButton text={prompt} />
       </div>
       {slots.aiExtra?.(ctx)}
-    </details>
+    </>
   );
 }

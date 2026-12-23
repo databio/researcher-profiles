@@ -28,6 +28,7 @@ const ENTRY_POINTS = ["src/main.tsx"];
 // or delete it.
 const ALLOWLIST: Record<string, string> = {
   "src/vite-env.d.ts": "ambient type declarations, read by tsc only",
+  "src/ui/PageTabs.tsx": "a host's page tabs (Prosopia's profile, Settings and Feed); rp-browser's own pages have none",
 };
 
 function collectFiles(dir: string, ext: string[]): string[] {

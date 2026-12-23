@@ -51,8 +51,8 @@ The document is not shredded into columns because the format promises unknown
 terms round-trip untouched (``docs/rp-spec/index.md``). The projections exist
 for querying.
 
-``content_hash`` is store-maintained derived state over the document and the
-SOUL text; see :func:`content_hash_for`.
+``content_hash`` is store-maintained derived state over the document, the
+SOUL text and the expertise narrative; see :func:`content_hash_for`.
 
 JSON storage
 ------------
@@ -64,7 +64,6 @@ Requires the ``sql`` extra. Nothing on the core path imports this module at
 module scope.
 """
 
-import hashlib
 import inspect
 import json
 import secrets
@@ -83,6 +82,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import validates
 from sqlmodel import JSON, Column, Field, SQLModel
 
+from .._content_hash import content_hash_for
 from ..schema import PROFILE_PATH_PATTERN, ProfilePath
 from ..schema.jsonld import canonical_dumps
 
@@ -146,19 +146,6 @@ def _persistable_document(document: dict, slug: str) -> dict:
     from ..schema import strip_registry_issued_from_document
 
     return strip_registry_issued_from_document(document, where=slug)
-
-
-def content_hash_for(document: dict, soul: str) -> str:
-    """``"sha256:<hex>"`` over a profile's canonical content.
-
-    Spans two artifacts, NUL-separated: the canonical profile document bytes
-    and the SOUL text. The one definition, so every backend agrees.
-    """
-    h = hashlib.sha256()
-    h.update(canonical_dumps(document or {}).encode("utf-8"))
-    h.update(b"\x00")
-    h.update((soul or "").encode("utf-8"))
-    return f"sha256:{h.hexdigest()}"
 
 
 def new_content_token() -> str:
@@ -316,6 +303,7 @@ class ProfileRow(SQLModel, table=True):
         slug: str,
         document: Optional[dict] = None,
         soul: str = "",
+        expertise: str = "",
     ) -> "ProfileRow":
         """The one writer of ``document`` and every projection derived from it.
 
@@ -332,7 +320,11 @@ class ProfileRow(SQLModel, table=True):
         here, so no SQL write path can store one; ``content_hash`` covers the
         stripped payload.
         """
-        return cls(**cls.content_from_document(meta, slug=slug, document=document, soul=soul))
+        return cls(
+            **cls.content_from_document(
+                meta, slug=slug, document=document, soul=soul, expertise=expertise
+            )
+        )
 
     @staticmethod
     def content_from_document(
@@ -341,6 +333,7 @@ class ProfileRow(SQLModel, table=True):
         slug: str,
         document: Optional[dict] = None,
         soul: Optional[str] = "",
+        expertise: str = "",
     ) -> dict[str, Any]:
         """The columns :meth:`from_document` sets, as a dict (same arguments).
 
@@ -360,7 +353,7 @@ class ProfileRow(SQLModel, table=True):
             **_career_stage_projection(meta),
         )
         if soul is not None:
-            out["content_hash"] = content_hash_for(payload, soul)
+            out["content_hash"] = content_hash_for(payload, soul, expertise)
         return out
 
     def take_content(self, fresh: "ProfileRow") -> None:

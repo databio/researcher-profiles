@@ -5,8 +5,8 @@ import { AppLayout } from "./AppLayout";
 import { Home } from "./ui/Home";
 import { Inventory } from "./ui/Inventory";
 import { ProfilePage } from "./ui/ProfilePage";
+import { ProfileData } from "./ui/ProfileData";
 import { Clusters } from "./ui/Clusters";
-import { Topics } from "./ui/Topics";
 import { Search } from "./ui/Search";
 import { Validator } from "./ui/Validator";
 import { Skills } from "./ui/Skills";
@@ -40,20 +40,14 @@ const publicRoutes: RouteObject[] = [
   { path: "browse", element: <Inventory /> },
   // Profile detail, deep-linkable via ?u=<encodeURIComponent(url)>.
   { path: "p", element: <ProfilePage /> },
+  // A profile's files and embeddings, linked from its About this profile.
+  { path: "p/data", element: <ProfileData /> },
   // Analysis views: gated behind data + read access via AnalysisRoute.
   {
     path: "clusters",
     element: (
       <AnalysisRoute>
         <Clusters />
-      </AnalysisRoute>
-    ),
-  },
-  {
-    path: "topics",
-    element: (
-      <AnalysisRoute>
-        <Topics />
       </AnalysisRoute>
     ),
   },

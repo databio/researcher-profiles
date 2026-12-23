@@ -245,11 +245,14 @@ class TestPostCommitHooks:
         assert post_seen == []
 
 
-def test_document_and_soul_are_the_two_halves_of_the_content_hash(jane_doe_dir):
+def test_the_content_hash_spans_document_soul_and_narrative(jane_doe_dir):
     """The digest spans exactly the surface a patch can touch."""
     prof = ResearcherProfile.from_files(jane_doe_dir)
+    expertise = jane_doe_dir / "personality" / "expertise.md"
     h = hashlib.sha256()
     h.update(canonical_dumps(json.loads((jane_doe_dir / "profile.jsonld").read_text())).encode())
     h.update(b"\x00")
     h.update((jane_doe_dir / "personality" / "SOUL.md").read_text().encode())
+    h.update(b"\x00")
+    h.update((expertise.read_text() if expertise.exists() else "").encode())
     assert prof.content_hash() == f"sha256:{h.hexdigest()}"

@@ -17,7 +17,7 @@
   --rp-surface: var(--rp-color-surface);
 
   color: var(--rp-fg);
-  font-size: 15px;
+  font-size: var(--font-size-base, 1rem);
   line-height: 1.55;
   display: flex;
   flex-direction: column;
@@ -40,22 +40,8 @@
 }
 
 /* Header ------------------------------------------------------------- */
-.header {
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-}
 
-.name {
-  font-size: 1.5rem;
-  font-weight: 700;
-  margin: 0;
-}
 
-.subline {
-  color: var(--rp-muted);
-  margin: 0;
-}
 
 .headerMeta {
   display: flex;
@@ -77,9 +63,6 @@
   color: var(--rp-fg);
 }
 
-.summaryText {
-  margin: 0.35rem 0 0;
-}
 
 .link {
   color: var(--rp-accent);
@@ -133,58 +116,62 @@
 }
 
 /* Papers ------------------------------------------------------------- */
-.papers {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-}
-
-.paperGroup {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-}
-
-.paperGroupYear {
-  font-size: 0.8rem;
-  font-weight: 700;
-  color: var(--rp-muted);
-  margin: 0.75rem 0 0.15rem;
-}
-
+/* One paper on its own (a change in the history); a list of papers is the table below. */
 .paperRow {
-  border: 1px solid var(--rp-border);
-  border-radius: 8px;
-  padding: 0.6rem 0.75rem;
-  background: var(--rp-surface);
+  padding: 0.875rem 0;
+  border-bottom: 1px solid var(--rp-border);
+  scroll-margin-top: 1.5rem;
 }
 
-.paperHead {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.5rem;
-  justify-content: space-between;
+/* Arrived at from a citation in the profile's writing. */
+.paperRow:target {
+  margin-left: -1rem;
+  padding-left: calc(1rem - 3px);
+  border-left: 3px solid var(--rp-accent);
 }
 
 .paperTitle {
-  font-weight: 600;
   margin: 0;
+  font-weight: 600;
+  line-height: 1.4;
+}
+/* Two classes deep, so a host's or the article's link color doesn't win. */
+.paperRow .paperTitle a {
+  color: var(--rp-fg);
+  text-decoration: none;
+}
+.paperRow .paperTitle a:hover {
+  color: var(--rp-accent);
+  text-decoration: underline;
 }
 
 .paperMeta {
+  margin: 0.125rem 0 0;
   color: var(--rp-muted);
-  font-size: 0.85rem;
-  margin: 0.15rem 0 0;
+  font-size: 0.875rem;
 }
 
+.paperTakeaway {
+  margin: 0.375rem 0 0;
+  line-height: 1.55;
+}
+
+.paperFoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 1.25rem;
+  margin-top: 0.375rem;
+  color: var(--rp-muted);
+  font-size: 0.875rem;
+}
+
+/* "Summary · Full text": a muted dot between present links. */
 .paperActions {
   display: flex;
   gap: 0.4rem;
-  flex-shrink: 0;
   align-items: center;
-  font-size: 0.8rem;
 }
-/* "Summary · Full text · Publisher": a muted dot between present links. */
 .paperActions > * + *::before {
   content: "·";
   display: inline-block;
@@ -192,6 +179,11 @@
   color: var(--rp-muted);
   text-decoration: none;
 }
+/* An empty foot (no count, no links) takes no space. */
+.paperFoot:empty {
+  display: none;
+}
+
 .linkBtn {
   background: none;
   border: none;
@@ -209,27 +201,10 @@
   text-decoration: none;
 }
 
-.expandBtn {
-  background: none;
-  border: 1px solid var(--rp-border);
-  border-radius: 6px;
-  padding: 0.15rem 0.5rem;
-  font-size: 0.78rem;
-  cursor: pointer;
-  color: var(--rp-accent);
-}
-.expandBtn:hover {
-  background: var(--rp-tag-bg);
-}
-.expandBtn:disabled {
-  cursor: default;
-  color: var(--rp-muted);
-}
-
 .paperSummary {
-  margin-top: 0.5rem;
-  padding-top: 0.5rem;
-  border-top: 1px dashed var(--rp-border);
+  margin: 0.75rem 0 0.25rem;
+  padding-left: 1rem;
+  border-left: 2px solid var(--rp-border);
 }
 
 /* The paper list: a compact table, one thin rule between papers. */
@@ -282,6 +257,35 @@
   white-space: nowrap;
 }
 
+.paperCitedCol {
+  width: 1%;
+  color: var(--rp-muted);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.paperTable .paperTakeaway {
+  display: block;
+  margin: 0.25rem 0 0;
+  font-size: 0.9rem;
+}
+
+/* Two classes deep, so a host's or the article's link color doesn't win. */
+.paperTable .paperTitle a {
+  color: var(--rp-fg);
+  text-decoration: none;
+}
+.paperTable .paperTitle a:hover {
+  color: var(--rp-accent);
+  text-decoration: underline;
+}
+
+/* Arrived at from a citation in the profile's writing. */
+.paperTable tr:target td {
+  background: var(--rp-tag-bg);
+}
+
 .paperLinksCol {
   width: 1%;
   white-space: nowrap;
@@ -327,16 +331,7 @@ th[aria-sort] .sortBtn {
   font-style: italic;
 }
 
-.controls {
-  display: flex;
-  gap: 0.5rem;
-  align-items: center;
-}
-
 /* Rendered markdown -------------------------------------------------- */
-.prose {
-  max-width: 68ch;
-}
 .prose :first-child {
   margin-top: 0;
 }

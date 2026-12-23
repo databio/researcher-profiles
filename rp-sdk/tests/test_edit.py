@@ -536,7 +536,7 @@ class TestConcurrencyToken:
             pytest.param(
                 {"field": "Somebody Else's Edit"}, "metadata", {"field": "Genomics"}, id="metadata"
             ),
-            # The digest spans document + SOUL, so a soul write stales a pending metadata patch.
+            # The digest spans document + SOUL + narrative, so a soul write stales a pending metadata patch.
             pytest.param(
                 {"soul": "a new voice"},
                 "metadata",
@@ -545,6 +545,20 @@ class TestConcurrencyToken:
             ),
             pytest.param(
                 {"field": "Somebody Else's Edit"}, "metadata", {"soul": "mine"}, id="stale-soul"
+            ),
+            # And so does the expertise narrative: two people editing it at
+            # once cannot both land.
+            pytest.param(
+                {"expertise_narrative": "Somebody else's narrative"},
+                "metadata",
+                {"expertise_narrative": "Mine"},
+                id="narrative-shares-the-clock",
+            ),
+            pytest.param(
+                {"expertise_narrative": "Somebody else's narrative"},
+                "metadata",
+                {"field": "Genomics"},
+                id="narrative-stales-metadata",
             ),
             pytest.param(
                 {"field": "Somebody Else's Edit"},

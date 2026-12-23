@@ -773,7 +773,9 @@ class TestStoreHelpers:
 
     def test_content_hash_for_matches_the_filesystem_definition(self, jane_doe):
         document = json.loads((jane_doe.directory / "profile.jsonld").read_text())
-        assert content_hash_for(document, jane_doe.soul) == jane_doe.content_hash()
+        assert (
+            content_hash_for(document, jane_doe.soul, jane_doe.expertise) == jane_doe.content_hash()
+        )
 
     def test_database_password_is_never_shown(self, monkeypatch, capsys):
         """Not-found errors, ``location`` and ``rp db`` output never carry the password."""

@@ -1,12 +1,12 @@
 """The two read-only HTTP storage backends and their remote capability managers."""
 
-import hashlib
 import json
 from typing import Any, Mapping, NoReturn, Optional
 from urllib.parse import urlparse
 
 from pydantic import ValidationError
 
+from .._content_hash import content_hash_for
 from ..embeddings.cache import SearchHit
 from ..errors import CapabilityUnavailableError, ProfileError, ProfileLoadError
 from ..models.results import CitationRef, Idea, PersonaResponse, Riff
@@ -29,7 +29,6 @@ from ..schema import (
     ProfilePath,
     summary_path,
 )
-from ..schema.jsonld import canonical_dumps
 from ._http import _compact, auth_headers
 from ._paging import walk_pages
 
@@ -404,17 +403,17 @@ class ApiArtifactStorage(ReadOnlyArtifactStorage):
         return ProfileDocument.model_validate(fields)
 
     def content_hash(self) -> str:
-        """``"sha256:<hex>"`` over the served document + soul.
+        """``"sha256:<hex>"`` over the served document, soul and narrative.
 
         Computed from the parsed document, not raw bytes, because the API
         serves a document, not a file.
         """
         d = self._detail()
-        h = hashlib.sha256()
-        h.update(canonical_dumps(self.load_document().model_dump(mode="json")).encode("utf-8"))
-        h.update(b"\x00")
-        h.update((d.get("soul") or "").encode("utf-8"))
-        return f"sha256:{h.hexdigest()}"
+        return content_hash_for(
+            self.load_document().model_dump(mode="json"),
+            d.get("soul") or "",
+            d.get("expertise") or "",
+        )
 
     def load_expertise(self) -> str:
         return self._detail().get("expertise") or ""
@@ -637,14 +636,14 @@ class StaticArtifactStorage(ReadOnlyArtifactStorage):
     # Reads
 
     def content_hash(self) -> str:
-        """``"sha256:<hex>"`` over the fetched document + soul."""
-        h = hashlib.sha256()
+        """``"sha256:<hex>"`` over the fetched document, soul and narrative."""
         raw = self._fetch(PROFILE_DOCUMENT)
         data = json.loads(raw) if raw is not None else {}
-        h.update(canonical_dumps(data if isinstance(data, dict) else {}).encode("utf-8"))
-        h.update(b"\x00")
-        h.update((self.load_soul() or "").encode("utf-8"))
-        return f"sha256:{h.hexdigest()}"
+        return content_hash_for(
+            data if isinstance(data, dict) else {},
+            self.load_soul() or "",
+            self.load_expertise() or "",
+        )
 
     def load_document(self) -> ProfileDocument:
         url = f"{self.base_url}/{PROFILE_DOCUMENT}"

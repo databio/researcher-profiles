@@ -1,13 +1,15 @@
 import { useShellSlots } from "../slots";
+import { Landing } from "./Home";
 
 const REPO_URL = "https://github.com/databio/researcher-profiles";
 
 export function About() {
   const slots = useShellSlots();
+  if (slots.aboutIsLanding) return <Landing />;
 
   return (
     <div className="content-page">
-      <h1 className="content-page__title">About</h1>
+      <h1 className="page-title">About</h1>
 
       <section className="content-page__section">
         <h2 className="content-page__h2">What is this browser?</h2>

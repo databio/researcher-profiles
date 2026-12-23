@@ -728,7 +728,9 @@ class SqlProfileStore(_HookedStore, _AnalyticsAccessors):
         )
         soul = profile.soul or ""
         parts = self._manifest_of(profile)
-        fresh = ProfileRow.from_document(meta, slug=slug, document=document, soul=soul)
+        fresh = ProfileRow.from_document(
+            meta, slug=slug, document=document, soul=soul, expertise=profile.expertise or ""
+        )
 
         live = row if row is not None else self._slug_row(s, slug)
         if live is not None:

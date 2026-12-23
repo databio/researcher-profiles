@@ -1,4 +1,5 @@
 import type { ProfileEmbeddings } from "../model/dataLayer";
+import { Loading } from "./Loading";
 
 interface Props {
   loading: boolean;
@@ -19,7 +20,7 @@ function sourceLabel(key: string): string {
 
 /** The embedding vectors a profile publishes: model, dimension, and chunk breakdown. */
 export function EmbeddingsPanel({ loading, error, data }: Props) {
-  if (loading) return <p className="text-muted">Loading embeddings…</p>;
+  if (loading) return <Loading>Loading embeddings…</Loading>;
   if (error) return <p className="text-danger">{error}</p>;
 
   if (!data) {

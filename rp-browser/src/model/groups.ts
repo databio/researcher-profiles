@@ -14,7 +14,6 @@ export interface ComparisonGroup {
   /** True when centroids are loaded for this group. */
   hasCentroids: boolean;
   dim: number | null;
-  probe?: { text: string; vector: number[] };
 }
 
 /**
@@ -40,7 +39,6 @@ export function getGroups(): ComparisonGroup[] {
       cards,
       hasCentroids: !!centroidData,
       dim: centroidData?.dim ?? null,
-      probe: centroidData?.probe,
     });
   }
 

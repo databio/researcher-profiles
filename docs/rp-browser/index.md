@@ -2,10 +2,9 @@
 
 A static React web app for browsing and searching remotely-hosted researcher profiles.
 
-You can browse researchers' expertise, publications, and background; search by
-topic to find researchers working on specific problems (the search runs in your
-browser, with no server); and paste a profile URL to check that it is published
-correctly.
+You can browse researchers' expertise, publications, and background; search
+people by name, affiliation or field; and paste a profile URL to check that it
+is published correctly.
 
 Run it locally with `npm run dev`.
 
@@ -22,5 +21,4 @@ first (see the [rp-sdk docs](../rp-sdk/)), then serve the output directory and
 add it as a source in rp-browser.
 
 The [rp-browser README](../../rp-browser/README.md) covers the source model,
-client-side validation, the local embedding models, environment variables,
-and deployment.
+client-side validation, embeddings, environment variables, and deployment.
