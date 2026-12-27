@@ -363,10 +363,10 @@ export function ProfileArticle({
         );
       case "interests": {
         const groups = interestGroups(m);
-        // The typed interests carry the plain list's concepts too; it shows
+        // The typed interests carry the plain lists' concepts too; those show
         // only on a profile that has no typed ones.
         const plain = groups.length ? [] : unique(strings(m.interests));
-        const notOf = unique(strings(m.not_interests));
+        const notOf = groups.length ? [] : unique(strings(m.not_interests));
         if (!groups.length && !plain.length && !notOf.length) {
           return <p className={styles.empty}>Interests are private on this profile.</p>;
         }

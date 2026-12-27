@@ -186,22 +186,23 @@ export function ProfilePage({ url: urlProp, section, lead }: ProfilePageProps = 
   const sections = detail
     ? articleSections(detail, hostSections, papers, shownWhenEmpty(editing?.sectionHook))
     : [];
-  // Scroll to the section the URL names, once per profile. A part the host
-  // adds (editing) can arrive after the article, so a miss tries again when
-  // the host's hold changes.
-  const scrolledFor = useRef<string | null>(null);
+  // Scroll to the section the URL named on arrival, once per profile. A part
+  // the host adds (editing) can arrive after the article, so a miss tries
+  // again when the host's hold changes. The hash is read only on arrival: a
+  // click in the contents changes it later, and has scrolled already.
+  const arrival = useRef<{ key: string; id: string | null } | null>(null);
   const sectionHook = editing?.sectionHook;
   useEffect(() => {
     if (!detail || loading) return;
-    const hash = decodeURIComponent(window.location.hash.slice(1));
-    const asked = hash || section;
-    if (!asked) return;
-    const id = OLD_IDS[asked] ?? asked;
-    const key = `${url}#${id}`;
-    if (scrolledFor.current === key) return;
-    const target = document.getElementById(id);
+    const key = `${url}#${section ?? ""}`;
+    if (arrival.current?.key !== key) {
+      const asked = decodeURIComponent(window.location.hash.slice(1)) || section;
+      arrival.current = { key, id: asked ? (OLD_IDS[asked] ?? asked) : null };
+    }
+    const { id } = arrival.current;
+    const target = id && document.getElementById(id);
     if (!target) return;
-    scrolledFor.current = key;
+    arrival.current.id = null;
     target.scrollIntoView?.({ block: "start" });
   }, [detail, loading, section, url, sectionHook]);
 
