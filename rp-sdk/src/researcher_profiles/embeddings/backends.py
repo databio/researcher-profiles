@@ -8,7 +8,8 @@ download. ``tei:`` sends the text to a Hugging Face Text Embeddings Inference
 server (such as Embed API) that runs fastembed, so its vectors are stored under
 the ``fastembed:`` label (:func:`stored_name_of`). ``st:`` is a label only:
 older indexes carry it, and :func:`same_space` still treats it as the same
-space, but building an ``st:`` backend gives the fastembed one. The label of
+space (a build updates such an index in place and relabels it), but building
+an ``st:`` backend gives the fastembed one. The label of
 the backend used at build time is recorded in the index, and search uses an
 encoder in the same space (:func:`same_space`, :func:`encoder_for`).
 """

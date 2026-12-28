@@ -290,7 +290,8 @@ class SqliteEmbeddingIndex:
         Must run before tables are created, so a mismatched dim never reaches
         ``ensure_schema``. Raises :class:`IndexBackendMismatchError` on a
         backend or dim mismatch unless ``force``, which unlinks the DB and
-        returns an empty meta instead.
+        returns an empty meta instead. A label in the same space
+        (:func:`same_space`) with the same dim is not a mismatch.
         """
         existing_meta: dict[str, str] = {}
         if self.db_path.exists():
@@ -304,12 +305,23 @@ class SqliteEmbeddingIndex:
 
         existing_backend = existing_meta.get("backend_name")
         existing_dim = existing_meta.get("embedding_dim")
-        # Exact on the stored label: a tei: encoder writes fastembed:, so it
-        # updates a fastembed: index in place, while an old st: index still refuses.
+        # A label in the same space (an old st: index under a fastembed: writer)
+        # holds the same model's vectors: update it in place; the build then
+        # writes the current label.
         label = stored_name_of(be)
-        mismatch = (existing_backend and existing_backend != label) or (
-            existing_dim and int(existing_dim) != int(be.dim)
-        )
+        dim_mismatch = bool(existing_dim) and int(existing_dim) != int(be.dim)
+        if existing_backend and existing_backend != label and not dim_mismatch:
+            if same_space(label, existing_backend):
+                logger.info(
+                    "Index for %s is labelled %r, the same model as %r; updating it in place "
+                    "under %r",
+                    self.profile_dir.name,
+                    existing_backend,
+                    label,
+                    label,
+                )
+                return existing_meta
+        mismatch = (existing_backend and existing_backend != label) or dim_mismatch
         if not mismatch:
             return existing_meta
         if not force:

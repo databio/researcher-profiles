@@ -139,21 +139,31 @@ def _majority_backend_centroids(
     entries: list[tuple[str, str, Any, dict | None]],
     result: "SiteResult",
 ) -> tuple[str, list[tuple[str, Any]], list[dict | None]] | None:
-    """Keep the centroids on the majority ``backend_spec``, sorted by slug.
+    """Keep the centroids in the majority embedding space, sorted by slug.
 
-    Returns ``(majority, kept, probes)`` with ``kept`` as ``(slug, float32
-    vector)`` pairs and ``probes`` parallel to it, or None when nothing survives.
+    Labels in one space (:func:`same_space`: the same model under ``st:``,
+    ``fastembed:`` or ``tei:``) count together, so a collection part way
+    through relabelling keeps every profile. ``majority`` is the most common
+    label in the largest space. Returns ``(majority, kept, probes)`` with
+    ``kept`` as ``(slug, float32 vector)`` pairs and ``probes`` parallel to it,
+    or None when nothing survives.
     """
     from collections import Counter
 
     import numpy as np
 
+    from ..embeddings.backends import same_space
+
     counts = Counter(backend for _, backend, _, _probe in entries)
-    majority = counts.most_common(1)[0][0]
+
+    def space_size(label: str) -> int:
+        return sum(n for other, n in counts.items() if same_space(other, label))
+
+    majority = max(counts, key=lambda label: (space_size(label), counts[label]))
     kept = []
     probes: list[dict | None] = []
     for slug, backend, vec, probe in entries:
-        if backend != majority:
+        if not same_space(backend, majority):
             result.warnings.append(
                 f"collection centroid: {slug} uses backend {backend!r}, not the "
                 f"majority {majority!r}; skipped to avoid cross-model mixing"

@@ -193,6 +193,15 @@ def test_backend_mismatch(synthetic_profile, force):
     assert fresh.index.embedding("centroid").shape == (8,)
 
 
+def test_same_model_label_updates_in_place(synthetic_profile):
+    """An old ``st:`` index under a ``fastembed:`` writer of the same model is kept, relabelled."""
+    first = build_index(synthetic_profile, backend=FakeBackend(name="st:all-MiniLM-L6-v2"))
+    report = build_index(synthetic_profile, backend=FakeBackend(name="fastembed:all-MiniLM-L6-v2"))
+    assert (report.added, report.skipped) == (0, first.added)
+    meta = read_index_meta_path(cache_dir(synthetic_profile) / "embeddings.sqlite")
+    assert meta["backend_name"] == "fastembed:all-MiniLM-L6-v2"
+
+
 def test_disable_env(synthetic_profile, monkeypatch):
     monkeypatch.setenv("RESEARCHER_PROFILES_DISABLE_INDEX", "1")
     report = build_index(synthetic_profile, backend=FakeBackend())
@@ -1590,3 +1599,22 @@ class TestBlendCentroid:
         cache["centroid"] = np.zeros_like(first)
         _save_cache_at(npz, cache)
         np.testing.assert_allclose(prof.index.embedding("centroid"), first, rtol=1e-6)
+
+
+def test_collection_centroids_keep_same_model_labels():
+    """A collection part way through relabelling st: -> fastembed: keeps every profile."""
+    from types import SimpleNamespace
+
+    from researcher_profiles.publish._centroids import _majority_backend_centroids
+
+    entries = [
+        ("a", "st:all-MiniLM-L6-v2", [1.0, 0.0], None),
+        ("b", "fastembed:all-MiniLM-L6-v2", [0.0, 1.0], None),
+        ("c", "fastembed:all-MiniLM-L6-v2", [1.0, 1.0], None),
+        ("d", "fake:other", [1.0, 0.0], None),
+    ]
+    result = SimpleNamespace(warnings=[])
+    majority, kept, _ = _majority_backend_centroids(entries, result)
+    assert majority == "fastembed:all-MiniLM-L6-v2"
+    assert [slug for slug, _ in kept] == ["a", "b", "c"]
+    assert len(result.warnings) == 1 and "'fake:other'" in result.warnings[0]
