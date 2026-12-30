@@ -69,7 +69,7 @@ export function Validator() {
 
   return (
     <div>
-      <div className="tab-bar mb-6">
+      <div className="tab-bar">
         <button
           className={`tab-bar__tab ${tab === "profile" ? "tab-bar__tab--active" : ""}`}
           onClick={() => { setTab("profile"); setResults([]); setVerdict(null); }}

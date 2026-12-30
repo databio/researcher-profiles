@@ -13,6 +13,8 @@
  *    other pages;
  *  - beside the name, "Use with your AI" opens its dialog, and the article
  *    has no format check;
+ *  - the host's `profileBadges` sit in the header, after the role and before
+ *    the links;
  *  - the files and embeddings are a page of their own, linked from About this
  *    profile, which fetches the embeddings and links the format check;
  *  - an old id (`soul`, `files`) scrolls to the section it became.
@@ -221,6 +223,22 @@ describe("ProfilePage", () => {
     expect(document.querySelector("dialog pre")?.textContent).toContain(BASE);
     expect(document.querySelectorAll("pre")).toHaveLength(1);
     expect(el.querySelector('a[href^="/validate"]')).toBeNull();
+  });
+
+  it("puts the host's badges in the header, after the role and before the links", async () => {
+    const el = await render(
+      <ShellSlotsProvider value={{ profileBadges: () => <span data-testid="badges">Collections: UVASOM</span> }}>
+        <ProfilePage url={BASE} />
+      </ShellSlotsProvider>,
+    );
+    const header = el.querySelector("article header") as HTMLElement;
+    const badges = header.querySelector('[data-testid="badges"]')?.parentElement as HTMLElement;
+    expect(badges.textContent).toBe("Collections: UVASOM");
+    // After the role (or field) line, and before the links list.
+    expect(badges.previousElementSibling?.tagName).toBe("P");
+    const links = header.querySelector("ul");
+    expect(links).not.toBeNull();
+    expect(badges.compareDocumentPosition(links!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("links its files and embeddings from About this profile, a page that fetches them", async () => {

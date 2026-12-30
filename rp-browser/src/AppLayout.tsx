@@ -9,9 +9,7 @@
 import { useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { Link, Outlet, useLocation } from "react-router";
 import {
-  LayoutGrid,
   Menu,
-  Network,
   Search as SearchIcon,
   PanelLeftClose,
   PanelLeftOpen,
@@ -101,14 +99,12 @@ const DEFAULT_GROUPS: RailGroup[] = [
   {
     id: "explore",
     items: [
-      { to: "/search", label: "Search", icon: SearchIcon },
+      { to: "/browse", label: "Browse", icon: SearchIcon },
     ],
   },
   {
     id: "tools",
     items: [
-      { to: "/browse", label: "Inventory", icon: LayoutGrid },
-      { to: "/clusters", label: "Clusters", icon: Network },
       { to: "/validate", label: "Validate", icon: ShieldCheck },
       { to: "/skills", label: "Skills", icon: Sparkles },
     ],

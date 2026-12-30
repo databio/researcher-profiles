@@ -104,10 +104,10 @@ export interface ShellSlots {
   headerRight: ReactNode;
   /** Show the Browse sources sidebar (the source URLs). */
   showSources: boolean;
-  /** Replaces the built-in zero-profile screen in Browse and the analysis views. */
+  /** Replaces the built-in first-run screen in Browse's tabs (`Welcome`). */
   emptyScreen: ReactNode;
-  /** What Search shows under its box while the box is empty; nothing when unset. */
-  searchIdle: ReactNode;
+  /** Browse's Topics tab. Without it Browse has no Topics tab. */
+  topics: ReactNode;
   /** A logo and lede for the landing page's hero. */
   homeHero: HomeHero | null;
   /** Replaces the landing page's calls to action. */
@@ -126,6 +126,8 @@ export interface ShellSlots {
   profileTabs: ProfileTabSlot[];
   /** Controls a host renders in the profile header (for example a Follow button). */
   profileActions: ((ctx: ProfileTabContext) => ReactNode) | null;
+  /** Badges a host renders in the profile header, above the links (for example its collections). */
+  profileBadges: ((ctx: ProfileTabContext) => ReactNode) | null;
   /**
    * A React hook the profile page calls on every render, giving the host a
    * hold on each section and on the header. Null for a read-only shell.
@@ -135,7 +137,7 @@ export interface ShellSlots {
   aiExtra: ((ctx: ProfileTabContext) => ReactNode) | null;
   /**
    * The host's own address for a profile, given the profile's URL, or null to
-   * keep /p?u=. Search, Inventory, Clusters, Similar researchers and the
+   * keep /p?u=. Search, Similar researchers and the
    * Files page's back link all use it.
    */
   profilePath: ((url: string) => string | null) | null;
@@ -149,7 +151,7 @@ const EMPTY: ShellSlots = {
   headerRight: null,
   showSources: true,
   emptyScreen: null,
-  searchIdle: null,
+  topics: null,
   homeHero: null,
   homeActions: null,
   homeRedirect: null,
@@ -157,6 +159,7 @@ const EMPTY: ShellSlots = {
   aboutIsLanding: false,
   profileTabs: [],
   profileActions: null,
+  profileBadges: null,
   useProfileEditing: null,
   aiExtra: null,
   profilePath: null,

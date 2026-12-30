@@ -226,6 +226,7 @@ export function ProfilePage({ url: urlProp, section, lead }: ProfilePageProps = 
               <UseWithAiButton ctx={tabCtx} />
             </>
           }
+          badges={slots.profileBadges?.(tabCtx)}
           hostSections={hostSections}
           sectionHook={editing?.sectionHook}
           aboutRows={[

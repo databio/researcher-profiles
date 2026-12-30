@@ -3,7 +3,7 @@
 A serverless single-page application with two functions:
 
 1. Browser: ingest profile list documents or collection bundles, resolve
-   manifests, browse / filter / cluster / search profiles from many origins.
+   manifests, browse / filter / search profiles from many origins.
 
 2. Validator: paste a URL, fetch it from the browser, and report what is
    broken. CORS is the number-one practical blocker and it fails invisibly to
@@ -26,9 +26,8 @@ first, then serve the output directory and add it as a source in the explorer.
 ## Embeddings
 
 Profiles that share a `backend_spec` form a comparison group. Within a group,
-"similar to this profile", clusters and topics work; scores are never compared
-across groups. Without embeddings, the inventory, filters, sort and the name
-search still work.
+"similar to this profile" works; scores are never compared across groups.
+Without embeddings, Browse's search and sorting still work.
 
 ## Document validation
 
@@ -91,15 +90,16 @@ and the defaults are the standalone app:
 | `nav` | Older form of `railGroups`: free content in place of the built-in groups, used only when `railGroups` is unset. |
 | `headerRight` | The account corner (identity, sign in, sign out) at the foot of the navigation. |
 | `showSources` | Whether Browse shows its sources sidebar (default on). |
-| `emptyScreen` | The zero-profile screen in Browse and the analysis views. |
-| `searchIdle` | What Search shows under its box while the box is empty. |
+| `emptyScreen` | The first-run screen in Browse's tabs, shown while nothing is loaded. |
+| `topics` | Browse's Topics tab (`/browse/topics`). Without it Browse shows only Search. |
 | `homeHero` | A logo and lede for the landing page. |
 | `homeActions` | The landing page's calls to action. |
 | `homeRedirect` | Where the landing page sends the visitor instead. |
 | `aboutNote` | A paragraph on the About page describing how this deployment is served. |
 | `aboutIsLanding` | Shows the landing page at /about in place of the generic About. |
 | `profileTabs` | Extra sections at the end of a profile page, each with its own `enabled` predicate. |
-| `profileActions` | Controls in the profile header and on each Browse row (a Follow button, say). |
+| `profileActions` | Controls in the profile header (a Follow button, say). |
+| `profileBadges` | Badges in the profile header, above its links (the collections it is in, say). |
 | `useProfileEditing` | A hook the profile page calls on every render, giving the host a hold on each section and the header (an Edit button, an editor in place, rows in About this profile). |
 | `aiExtra` | Extra content in a profile's "Use with your AI" panel. |
 | `profilePath` | The host's own address for a profile, used by every link to one. |

@@ -7,12 +7,14 @@
  *    and a host's `railGroups` (or the older `nav`) replacing exactly those;
  *    About and `navExtras` stay at the bottom either way;
  *  - the rail collapses (remembered, from the brand row) and opens as a phone drawer;
- *  - the top bar's search shows once profiles are loaded and opens /search?q=,
- *    which lists the people whose name matches;
- *  - Browse reads its filter from ?q= and writes it back;
- *  - `showSources: false` hides the Browse sidebar;
+ *  - Browse is the tab row, then its title, then the open tab: Search
+ *    (/browse?q=, a table of everyone, narrowed by name, affiliation or
+ *    field), and Topics only when the host gives `topics` (Search alone has
+ *    no tab row); with nothing loaded the tabs and title stay;
+ *  - Search reads its filter from ?q= and writes it back;
+ *  - `showSources: false` hides the sources sidebar;
  *  - `homeRedirect` sends the landing page elsewhere;
- *  - `profileActions` renders on each Browse row.
+ *  - `profileActions` stays out of Search's rows.
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
 import { act } from "react";
@@ -21,8 +23,7 @@ import { createMemoryRouter, RouterProvider } from "react-router";
 import { AppLayout } from "../src/AppLayout";
 import { Home } from "../src/ui/Home";
 import { About } from "../src/ui/About";
-import { Inventory } from "../src/ui/Inventory";
-import { Search } from "../src/ui/Search";
+import { Browse } from "../src/ui/Browse";
 import { ShellSlotsProvider, type ShellSlots } from "../src/slots";
 import { useStore, type ProfileCard } from "../src/store";
 
@@ -64,8 +65,8 @@ async function render(slots: Partial<ShellSlots> = {}, path = "/"): Promise<HTML
         element: <AppLayout />,
         children: [
           { index: true, element: <Home /> },
-          { path: "browse", element: <Inventory /> },
-          { path: "search", element: <Search /> },
+          { path: "browse", element: <Browse tab="search" /> },
+          { path: "browse/topics", element: <Browse tab="topics" /> },
           { path: "about", element: <About /> },
           { path: "*", element: <p>elsewhere</p> },
         ],
@@ -92,13 +93,13 @@ const texts = (el: Element | null) =>
 const location = () => router!.state.location.pathname + router!.state.location.search;
 
 describe("rail", () => {
-  it("shows Search, then the tools, when standalone", async () => {
+  it("shows Browse, then the tools, when standalone", async () => {
     const el = await render({}, "/browse");
     const nav = el.querySelector('nav[aria-label="Pages"]');
-    expect(texts(nav)).toEqual(["Search", "Inventory", "Clusters", "Validate", "Skills"]);
+    expect(texts(nav)).toEqual(["Browse", "Validate", "Skills"]);
     // No section headings.
     expect(nav?.querySelector(".rail-group__label")).toBeNull();
-    expect(nav?.querySelector(".rail-link--active")?.textContent).toBe("Inventory");
+    expect(nav?.querySelector(".rail-link--active")?.textContent).toBe("Browse");
     // No About link; the theme row is the bottom's only entry.
     expect(texts(el.querySelector('nav[aria-label="Help"]'))).toEqual([]);
   });
@@ -182,34 +183,60 @@ describe("page chrome", () => {
   });
 });
 
-describe("Search", () => {
+describe("Browse", () => {
+  const tabs = (el: HTMLElement) => texts(el.querySelector('nav[aria-label="Browse pages"]'));
+  const open = (el: HTMLElement) =>
+    el.querySelector('nav[aria-label="Browse pages"] [aria-current="page"]')?.textContent;
+
+  it("puts the tabs, then the title, over Search, and Topics only with the host's topics", async () => {
+    useStore.setState({ cards: [card("ann", "Ann Lee")] });
+    let el = await render({}, "/browse");
+    // Search alone: no tab row.
+    expect(el.querySelector('nav[aria-label="Browse pages"]')).toBeNull();
+    expect(el.querySelector(".page-title")?.textContent).toBe("Browse");
+    expect(el.querySelector('input[type="search"]')).not.toBeNull();
+    act(() => root?.unmount());
+    root = null;
+    el = await render({ topics: <p data-testid="map">Map</p> }, "/browse/topics");
+    expect(tabs(el)).toEqual(["Search", "Topics"]);
+    expect(open(el)).toBe("Topics");
+    expect(el.querySelector(".page-tabs")?.nextElementSibling?.className).toBe("page-title");
+    expect(el.querySelector('[data-testid="map"]')).not.toBeNull();
+    expect(el.querySelector('input[type="search"]')).toBeNull();
+  });
+
+  it("opens Search at /browse/topics on a host with no topics", async () => {
+    useStore.setState({ cards: [card("ann", "Ann Lee")] });
+    const el = await render({}, "/browse/topics");
+    expect(el.querySelector('input[type="search"]')).not.toBeNull();
+  });
+
+  it("keeps the tabs and title with nothing loaded, and shows the empty state in the tab", async () => {
+    const el = await render(
+      { emptyScreen: <p data-testid="empty">Nothing</p>, topics: <p>Map</p> },
+      "/browse",
+    );
+    expect(tabs(el)).toEqual(["Search", "Topics"]);
+    expect(el.querySelector(".page-title")?.textContent).toBe("Browse");
+    expect(el.querySelector('[data-testid="empty"]')).not.toBeNull();
+  });
+
   it("matches people by name from ?q=", async () => {
     useStore.setState({ cards: [card("ann", "Ann Lee"), card("bob", "Bob Ray")] });
-    const el = await render({}, "/search?q=ann%20lee");
-    const people = [...el.querySelectorAll('section[aria-label="People"] .result-list__name')].map(
-      (n) => n.textContent,
-    );
+    const el = await render({}, "/browse?q=ann%20lee");
+    const people = [...el.querySelectorAll("tbody tr td:first-child")].map((n) => n.textContent);
     expect(people).toEqual(["Ann Lee"]);
   });
 
-  it("lists no one before you type, and shows the host's picks there instead", async () => {
+  it("lists everyone before you type, and never the host's topics", async () => {
     useStore.setState({ cards: [card("ann", "Ann Lee", { field: "Genomics" }), card("bob", "Bob Ray")] });
-    let el = await render({}, "/search");
-    expect(el.querySelector('section[aria-label="People"]')).toBeNull();
-    expect(el.textContent).not.toContain("Ann Lee");
-    act(() => root?.unmount());
-    root = null;
-    el = await render({ searchIdle: <p data-testid="picks">Picks</p> }, "/search");
-    expect(el.querySelector('[data-testid="picks"]')).not.toBeNull();
-    act(() => root?.unmount());
-    root = null;
-    el = await render({ searchIdle: <p data-testid="picks">Picks</p> }, "/search?q=genom");
-    expect(el.querySelector('[data-testid="picks"]')).toBeNull();
-    expect(el.querySelector('section[aria-label="People"]')?.textContent).toContain("Ann Lee");
+    const el = await render({ topics: <p data-testid="map">Map</p> }, "/browse");
+    expect(el.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(el.querySelector('[data-testid="map"]')).toBeNull();
   });
 });
 
-describe("Browse", () => {
+describe("Search", () => {
   beforeEach(() => {
     useStore.setState({
       cards: [card("ann", "Ann Lee", { field: "Genomics" }), card("bob", "Bob Ray")],
@@ -237,15 +264,13 @@ describe("Browse", () => {
     expect((await render({ showSources: false }, "/browse")).querySelector(".app-sidebar")).toBeNull();
   });
 
-  it("renders the host's profile actions on each row", async () => {
+  it("keeps the host's profile actions out of its rows", async () => {
     const el = await render(
       { profileActions: (ctx) => <button type="button">Follow {ctx.slug}</button> },
       "/browse",
     );
-    const buttons = [...el.querySelectorAll("tbody td:last-child button")].map((b) => b.textContent);
-    expect(buttons).toEqual(["Follow ann", "Follow bob"]);
-    await act(async () => (el.querySelector("tbody td:last-child button") as HTMLButtonElement).click());
-    expect(location()).toBe("/browse");
+    expect(el.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(el.querySelector("tbody")?.textContent).not.toContain("Follow");
   });
 });
 

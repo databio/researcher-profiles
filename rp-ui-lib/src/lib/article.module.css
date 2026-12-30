@@ -77,6 +77,20 @@
   color: var(--rp-muted);
 }
 
+.badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  margin: 0.75rem 0 0;
+  font-size: var(--font-size-sm, 0.9375rem);
+}
+
+/* A host's badges slot can render nothing (no collections to show). */
+.badges:empty {
+  display: none;
+}
+
 .links {
   display: flex;
   flex-wrap: wrap;

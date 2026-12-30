@@ -19,6 +19,6 @@ describe("search matching", () => {
     expect(matchPeople(cards, "ANN").map((c) => c.slug)).toEqual(["ann"]);
     expect(matchPeople(cards, "genom").map((c) => c.slug)).toEqual(["ann"]);
     expect(matchPeople(cards, "virginia").map((c) => c.slug)).toEqual(["bob"]);
-    expect(matchPeople(cards, "  ")).toEqual([]);
+    expect(matchPeople(cards, "  ")).toEqual(cards);
   });
 });

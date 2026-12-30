@@ -108,16 +108,20 @@ function LinkIcon({ kind }: { kind: LinkKind }) {
 
 /**
  * Who the profile is about: the name, the current role and where, the
- * field, the profile's links, and under them the host's actions.
+ * field, the host's badges, the profile's links, and under them the host's
+ * actions.
  * Presentational only.
  */
 export function ProfileHeader({
   metadata,
   actions,
+  badges,
   edit,
 }: {
   metadata: ProfileMetadataPayload;
   actions?: ReactNode;
+  /** Under the role and field, above the links: the host's badges (the collections it is in). */
+  badges?: ReactNode;
   /** At the right end of the name's line, for example an Edit button. */
   edit?: ReactNode;
 }) {
@@ -136,6 +140,7 @@ export function ProfileHeader({
       )}
       {role && <p className={styles.role}>{role}</p>}
       {metadata.field && <p className={styles.field}>{metadata.field}</p>}
+      {badges && <div className={styles.badges}>{badges}</div>}
       {links.length > 0 && (
         <ul className={styles.links}>
           {links.map((l) => (

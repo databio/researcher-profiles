@@ -226,7 +226,9 @@
 
 .app-main {
   width: 100%;
-  max-width: var(--page-max-width);
+  /* As wide as a profile's text column and its Sections together, so every
+     page's edges sit where a profile's text does. */
+  max-width: calc(var(--page-max-width) + var(--side-nav-width));
   margin: 0 auto;
   padding: var(--space-6) var(--space-10);
   overflow-y: auto;
@@ -235,6 +237,11 @@
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
+}
+
+/* A page with a Sections column (ui/SideNav.tsx) gives it that width back. */
+.app-body:has(> .app-subnav:not(:empty)) > .app-main {
+  max-width: var(--page-max-width);
 }
 
 @media (max-width: 768px) {
@@ -445,11 +452,14 @@
 }
 
 /* === TABS ================================================================ */
-/* Tabs scroll sideways on a narrow screen instead of wrapping. */
+/* Tabs scroll sideways on a narrow screen instead of wrapping. The space
+   under the bar is the bar's own, so whatever follows starts the same
+   distance below it on every page. */
 
 .tab-bar {
   display: flex;
   gap: var(--space-1);
+  margin-bottom: var(--space-6);
   overflow-x: auto;
   border-bottom: var(--border-width) solid rgb(var(--color-border));
 }
@@ -1309,7 +1319,7 @@ textarea.input,
 
 /* === DATA TABLE ========================================================= */
 /*
- * The one table look for the whole site (the inventory, the files panel, and
+ * The one table look for the whole site (Browse's Search, the files panel, and
  * every table a host app composes from it). Three different lines, on purpose:
  *
  *   - the HEADER is a tinted band with small, muted, uppercase labels and a
@@ -1368,6 +1378,23 @@ textarea.input,
 
 .data-table__row--clickable {
   cursor: pointer;
+}
+
+/* A sortable header's text, as a button so the keyboard reaches it. */
+.data-table__sort {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.data-table__sort:focus-visible {
+  outline: var(--border-width-thick) solid rgb(var(--color-accent));
+  outline-offset: var(--border-width-thick);
 }
 
 /* Non-sortable variant: headers aren't click targets. */
@@ -1562,60 +1589,6 @@ textarea.input,
   font-size: var(--font-size-sm);
   color: var(--rp-color-muted);
   white-space: nowrap;
-}
-
-/* === SEARCH RESULTS ===================================================== */
-
-.result-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  counter-reset: result;
-}
-
-.result-list__item {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-1);
-  padding: var(--space-1) 0;
-  border-bottom: var(--border-width) solid var(--rp-color-border);
-  counter-increment: result;
-}
-
-.result-list__item::before {
-  content: counter(result) ".";
-  font-size: var(--font-size-xs);
-  color: var(--rp-color-muted);
-  min-width: 1.5em;
-}
-
-.result-list__link {
-  display: inline-flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  background: none;
-  border: none;
-  padding: 0;
-  cursor: pointer;
-  font: inherit;
-  color: var(--rp-color-accent-solid);
-  text-align: left;
-}
-
-.result-list__link:hover .result-list__name {
-  text-decoration: underline;
-}
-
-.result-list__name {
-  font-weight: var(--font-weight-medium);
-}
-
-.result-list__meta {
-  flex-basis: 100%;
-  font-size: var(--font-size-xs);
-  color: var(--rp-color-muted);
-  padding-left: 1.5em;
 }
 
 /* === COPYABLE (inline copy button) ====================================== */
@@ -1935,7 +1908,7 @@ textarea.input,
   }
 }
 
-/* === INVENTORY HERO (first-run empty state) ============================== */
+/* === WELCOME (first-run screen, ui/Welcome.tsx) ========================= */
 
 .inv-hero {
   max-width: var(--size-2xl);
@@ -2256,55 +2229,7 @@ textarea.input,
   color: var(--rp-color-success-fg);
 }
 
-/* === SEARCH PAGE ======================================================== */
-
-.search {
-  max-width: var(--page-max-width);
-}
-
-.search__section {
-  margin-bottom: var(--space-8);
-}
-
-.search__heading {
-  font-size: var(--font-size-lg);
-  margin: 0 0 var(--space-3);
-  color: var(--rp-color-fg);
-}
-
-/* === PAGE-LEVEL SHARED (clusters) ======================================= */
-
-.page-heading {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin-bottom: var(--space-2);
-}
-
-.page-heading .page-title {
-  margin: 0;
-}
-
-.help-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: var(--space-6);
-  height: var(--space-6);
-  border: var(--border-width) solid var(--rp-color-border);
-  border-radius: var(--radius-full);
-  background: var(--rp-color-surface);
-  color: var(--rp-color-fg-subtle);
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.help-button:hover {
-  color: var(--rp-color-fg);
-  border-color: var(--rp-color-fg-subtle);
-}
+/* === PAGE-LEVEL SHARED ================================================== */
 
 .help-dialog {
   width: min(var(--size-xl), calc(100vw - var(--space-8)));
@@ -2350,67 +2275,9 @@ textarea.input,
   margin-top: var(--space-4);
 }
 
-.page-empty {
-  color: var(--rp-color-muted);
-  font-style: italic;
-}
-
 .page-info {
   color: var(--rp-color-muted);
   font-size: var(--font-size-sm);
-}
-
-.page-hint {
-  padding: var(--space-2) var(--space-3);
-  background: var(--rp-color-surface);
-  border-radius: var(--radius-sm);
-  font-size: var(--font-size-sm);
-}
-
-/* Clusters */
-.cluster-grid {
-  display: grid;
-  gap: var(--space-4);
-  grid-template-columns: repeat(auto-fill, minmax(var(--size-md), 1fr));
-}
-
-.cluster-card {
-  border: var(--border-width) solid var(--rp-color-border);
-  border-radius: var(--radius-md);
-  padding: var(--space-3);
-}
-
-.cluster-card__title {
-  font-size: var(--font-size-sm);
-}
-
-.cluster-card__count {
-  font-size: var(--font-size-xs);
-  color: var(--rp-color-muted);
-}
-
-.cluster-range {
-  max-width: var(--size-md);
-}
-
-.cluster-chip {
-  display: inline-block;
-  padding: calc(var(--space-1) / 2) var(--space-2);
-  font-size: var(--font-size-xs);
-  border-radius: var(--radius-full);
-  border: var(--border-width) solid var(--rp-color-border);
-  background: transparent;
-  font-weight: var(--font-weight-normal);
-  cursor: pointer;
-  max-width: var(--size-xs);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cluster-chip--exemplar {
-  background: var(--rp-color-accent);
-  font-weight: var(--font-weight-semibold);
 }
 
 /* === SKILLS PAGE (prompt card) ========================================== */

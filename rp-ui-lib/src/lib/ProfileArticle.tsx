@@ -259,6 +259,8 @@ export interface ProfileArticleProps {
   fullTextHref?: FullTextHref;
   /** Beside the name: the host's actions (follow, share). */
   actions?: ReactNode;
+  /** Above the profile's links: the host's badges (the collections it is in). */
+  badges?: ReactNode;
   /** Sections a host adds before About this profile. */
   hostSections?: HostSection[];
   /** Rows a host adds to About this profile. */
@@ -275,6 +277,7 @@ export function ProfileArticle({
   loadSummary,
   fullTextHref,
   actions,
+  badges,
   hostSections = [],
   aboutRows = [],
   footer,
@@ -510,7 +513,8 @@ export function ProfileArticle({
   // action moves beside the body.
   function header() {
     const hook = hooks.get("header");
-    if (!hook?.body) return <ProfileHeader metadata={detail.metadata} actions={actions} edit={hook?.action} />;
+    if (!hook?.body)
+      return <ProfileHeader metadata={detail.metadata} actions={actions} badges={badges} edit={hook?.action} />;
     if (!hook.action) return hook.body;
     return (
       <div className={styles.headerBody}>

@@ -4,11 +4,10 @@
  *
  * Routes (browser paths, not hash fragments):
  *   /                              - landing (hero + what-this-is)
- *   /browse                        - sources + inventory
+ *   /browse?q=...                  - Browse, Search tab: free-text search
+ *   /browse/topics                 - Browse, Topics tab (the host's `topics` slot)
  *   /p?u=<encodeURIComponent(url)> - profile detail (`u` may also be a slug,
  *                                    see `resolveProfileRef`)
- *   /clusters                      - cluster view
- *   /search?q=...                  - free-text search
  *   /validate?u=<url>              - conformance validator
  *   /skills                        - agent skills (SKILL.md) directory
  *   /about                         - what a researcher profile is
@@ -25,12 +24,11 @@ import type { ProfileCard, SourceEntry } from "./store";
 
 export type Route =
   | { page: "home" }
-  | { page: "browse" }
+  | { page: "search"; query: string }
+  | { page: "topics" }
   | { page: "about" }
   | { page: "profile"; url: string }
   | { page: "profileData"; url: string }
-  | { page: "clusters" }
-  | { page: "search"; query: string }
   | { page: "validate"; url: string }
   | { page: "skills" };
 
@@ -49,18 +47,16 @@ export function buildPath(route: Route): string {
   switch (route.page) {
     case "home":
       return "/";
-    case "browse":
-      return "/browse";
+    case "search":
+      return route.query ? `/browse?q=${encodeURIComponent(route.query)}` : "/browse";
+    case "topics":
+      return "/browse/topics";
     case "about":
       return "/about";
     case "profile":
       return hostProfilePath?.(route.url) ?? `/p?u=${encodeURIComponent(route.url)}`;
     case "profileData":
       return `/p/data?u=${encodeURIComponent(route.url)}`;
-    case "clusters":
-      return "/clusters";
-    case "search":
-      return `/search?q=${encodeURIComponent(route.query)}`;
     case "validate":
       return `/validate?u=${encodeURIComponent(route.url)}`;
     case "skills":
@@ -78,15 +74,13 @@ export function pageOf(pathname: string): Route["page"] | null {
     case "/":
       return "home";
     case "/browse":
-      return "browse";
+      return "search";
+    case "/browse/topics":
+      return "topics";
     case "/p":
       return "profile";
     case "/p/data":
       return "profileData";
-    case "/clusters":
-      return "clusters";
-    case "/search":
-      return "search";
     case "/validate":
       return "validate";
     case "/skills":
@@ -98,12 +92,11 @@ export function pageOf(pathname: string): Route["page"] | null {
   }
 }
 
-/** Whether a page belongs to the Browse area (its nav entry stays lit). */
+/** Whether a page shows the profiles loaded from the sources (the sources sidebar's pages). */
 export function isBrowsePage(page: Route["page"] | null): boolean {
   return (
-    page === "browse" ||
-    page === "clusters" ||
     page === "search" ||
+    page === "topics" ||
     page === "profile" ||
     page === "profileData"
   );
