@@ -117,11 +117,13 @@ host's MCP server calls the same functions. Never put a check only in a route.
   `PUT /profiles/{slug}` once the body's rid is known and before anything is
   committed; raises `HTTPException(403)` to refuse a push of that rid
   (`api/routers/push.py`).
-- `app.state.embedding_healthy` and `app.state.embedding_health_detail`: a host
-  that runs a startup query-embedding preflight sets the flag to `False` and
-  the detail to its diagnosis, and `/readyz` answers 503 with it; bare rp-sdk
-  leaves them `True` and `None`. (`/livez` never looks; it is the container
+- `app.state.embedding_healthy`: a host that runs a startup query-embedding
+  preflight sets it to `False`, and `/health/ready` answers 503 with its
+  `embedding` check DOWN; bare rp-sdk leaves it `True`. The host logs why;
+  the reply never says. (`/health/live` never looks; it is the container
   check.)
+- `app.state.health`: the vendored `vitals` `Health` behind both routes. A host
+  adds a check it cannot run without with `add_ready(name, check)`.
 
 Persistence is also swappable, but through a class rather than a hook. `ResearcherProfile` composes a
 `ArtifactStorage` (`storage.py`); the filesystem implementation is one backend

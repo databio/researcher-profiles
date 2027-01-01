@@ -20,7 +20,7 @@ directory, each profile is a slug-named subdirectory containing a
 - Four persona-grounded LLM endpoints: `ask`, `review`, `innovate`, `riff`
 
 **Base URL convention.** All resource routes are mounted under `/api/v1/`. The
-`/livez` and `/readyz` routes live at the root and are unauthenticated. The
+`/health/live` and `/health/ready` routes live at the root and are unauthenticated. The
 default bind is `127.0.0.1:8109`.
 
 The `[api]` extra needs the `[vectors,fastembed]` tier at runtime to answer `/search` and
@@ -135,7 +135,7 @@ See the [CLI reference](cli.md) for the commands that read these.
 - If the token is unset/empty when the app is built, the server runs in **open
   mode** and accepts any request.
 - Auth gates the **write / heavy / LLM** routes and the interactive edit routes.
-  `/livez` and `/readyz` are not authenticated.
+  `/health/live` and `/health/ready` are not authenticated.
 - The **read** routes have no credential gate. They resolve a *viewer tier* and
   project each response through it. A caller with no credential is the viewer
   whose tier is `public`. The operator token widens that tier to `private`.
@@ -201,16 +201,16 @@ JSON-parse failure on a persona-ready profile. Clients should branch on the
 
 ## Endpoints
 
-Route authentication varies. `GET /livez`, `GET /readyz` and the read routes
+Route authentication varies. `GET /health/live`, `GET /health/ready` and the read routes
 are unauthenticated. Search, match, persona, upload, and archive require a bearer
 token when one is configured. The edit routes are owner-gated. The handlers
 live in `api/routes_read.py`, `routes_search.py`, `routes_generative.py`,
-`routes_push.py`, `routes_identity.py`, and `routes_edit.py`; `GET /livez` and
-`GET /readyz` are defined in `api/app.py`.
+`routes_push.py`, `routes_identity.py`, and `routes_edit.py`; `GET /health/live` and
+`GET /health/ready` come from the vendored `vitals` package, added in `api/app.py`.
 
 ---
 
-### GET /livez
+### GET /health/live
 
 Liveness. Unauthenticated. Touches no store, no thread and no network, so it
 answers whenever the server's event loop turns, however busy the database is.
@@ -218,29 +218,35 @@ Use it for a container health check: a busy pool or a database outage never
 gets a working process killed.
 
 ```bash
-curl http://127.0.0.1:8109/livez
+curl http://127.0.0.1:8109/health/live
 ```
 
 ```json
-{"status": "alive"}
+{"status": "UP", "checks": []}
 ```
 
-### GET /readyz
+### GET /health/ready
 
 Readiness. Unauthenticated. Use it for deploy checks and by hand, not for a
-container health check.
+container health check. Its checks are `embedding` (a host's startup check:
+`app.state.embedding_healthy`) and, on a SQL store, `database` (`SELECT 1`).
+A host adds its own with `app.state.health.add_ready(name, check)`.
 
-**Response 200** (`HealthResponse`): `{"status": "ok", "detail": null}`.
+**Response 200**: `{"status": "UP", "checks": [{"name": "embedding", "status": "UP"}, {"name": "database", "status": "UP"}]}`.
 
-**Response 503**: `{"status": "degraded", "detail": "<why>"}`, when a host's
-startup check failed (it sets `app.state.embedding_healthy = False`, with
-`app.state.embedding_health_detail`, when, say, the query-embedding backend is
-missing) or the database does not answer `SELECT 1`.
+**Response 503**: the same shape with `status` `DOWN`, and `DOWN` on each check
+that failed: a host's startup check failed (it sets
+`app.state.embedding_healthy = False` when, say, the query-embedding backend is
+missing), or the database does not answer. Why goes to the server log.
 
-The body carries nothing else: no store location, no profile count.
+**Response 500**: `{"status": "DOWN", "checks": []}`, when the checks could not
+run at all.
+
+The body carries nothing else: no store location, no profile count, no error
+text. Both routes answer `Cache-Control: no-store`.
 
 ```bash
-curl http://127.0.0.1:8109/readyz
+curl http://127.0.0.1:8109/health/ready
 ```
 
 ---

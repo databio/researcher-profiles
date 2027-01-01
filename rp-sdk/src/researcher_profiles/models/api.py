@@ -1070,22 +1070,6 @@ class RiffList(_APIModel):
     k_applied: int = 0
 
 
-# ---------------------------------------------------------------------------
-# Health
-# ---------------------------------------------------------------------------
-
-
-class HealthResponse(_APIModel):
-    """The ``GET /readyz`` body: a status and why, and nothing about the store."""
-
-    #: ``ok``, or ``degraded`` (answered with 503).
-    status: str
-    #: Set only when ``status`` is degraded: why, e.g. the startup
-    #: query-embedding preflight's exception (``app.state.embedding_healthy``)
-    #: or an unreachable store.
-    detail: Optional[str] = None
-
-
 __all__ = [
     "ArtifactVisibility",
     "CapabilitiesResponse",
@@ -1107,7 +1091,6 @@ __all__ = [
     "SeedAddResult",
     "NotInterestedAddResult",
     "PrivateDocAddResult",
-    "HealthResponse",
     "IdeaList",
     "IdeaPayload",
     "InnovateRequest",

@@ -436,6 +436,9 @@ class TestImportCost:
             rel = py.relative_to(src).as_posix()
             if rel == "store/db.py" or rel.startswith("store/sql/"):
                 continue
+            # Vendored; api/app.py imports it only for a store with an engine.
+            if rel == "_vendor/vitals/database.py":
+                continue
             if not _mentions(py, "sqlmodel", "sqlalchemy"):
                 continue
             for node in ast.walk(_tree(py)):

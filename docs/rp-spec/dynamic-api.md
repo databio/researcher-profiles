@@ -59,10 +59,12 @@ its place. The server resolves both to the same profile.
 
 ## 4. Health checks
 
-A server providing the dynamic API MUST expose both, unauthenticated, at the root (outside any versioned prefix).
+A server providing the dynamic API MUST expose both, unauthenticated, at the root (outside any versioned prefix). They follow MicroProfile Health 4.0.1.
 
-- `GET /livez`: liveness. `200 {"status": "alive"}`, answered without touching the store or any other service. For container health checks.
-- `GET /readyz`: readiness. `200 {"status": "ok", "detail": null}`, or `503 {"status": "degraded", "detail": "<why>"}` when a startup check failed or the store is unreachable. The body holds only `status` and `detail`.
+- `GET /health/live`: liveness, answered without touching the store or any other service. For container health checks.
+- `GET /health/ready`: readiness: the store is reachable and every startup check passed.
+
+Each answers `200` when UP, `503` when DOWN, and `500` when the check itself could not run, with the body `{"status": "UP" | "DOWN", "checks": [{"name": "<check>", "status": "UP" | "DOWN"}]}`. `checks` is always present and MAY be empty. The body holds nothing else: no host, version, count or error text.
 
 ---
 

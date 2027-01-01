@@ -48,7 +48,7 @@ and the parts follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Importing `researcher_profiles.api` no longer builds the environment-driven app (or logs its OPEN MODE warning); `uvicorn researcher_profiles.api.app:app` builds it on first access.
 - The SQL store keeps list columns so listings never read a document; backfill once with `rp db rebuild-list-columns`.
 - List rows and single reads carry a per-caller `etag`; a matching `If-None-Match` answers 304 before the record loads.
-- `/health` is replaced by `/livez` (touches nothing; for container checks) and `/readyz` (503 when degraded).
+- Breaking: `/health` is replaced by `/health/live` (touches nothing; for container checks) and `/health/ready` (503 when DOWN), from the vendored lab `vitals` package (`researcher_profiles/_vendor/vitals`). Both answer `{"status": "UP" | "DOWN", "checks": [{"name", "status"}]}` and nothing else. `HealthResponse` and `app.state.embedding_health_detail` are gone; a host logs why it is down. A host adds its own ready checks with `app.state.health.add_ready(name, check)`.
 - Importing the OpenAlex client no longer quiets `httpx`.
 - `/match` and `/match/reviewers` drop profiles the caller may not see before the `prefilter` and `k` cuts (`rank(allowed=...)`), so a caller who sees few profiles still gets a full ranking. `/match/reviewers` now also filters evidence to the caller's tier.
 - `/match` takes `rids` (at most 500) to rank only those people, and reports `rids_applied`.
@@ -62,7 +62,7 @@ and the parts follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### rp-browser
 
 - The validator has an `Artifact Paths` check: every `contentUrl` is a plain relative path.
-- The compliance check reads `/livez` and `/readyz` instead of `/health`.
+- The compliance check reads `/health/live` and `/health/ready` instead of `/health`, and wants `status` `UP`.
 - The validator sizes a collection's centroid blob by its index's row count, not the card count, so a collection where some profiles have no centroid passes.
 - The Clusters page draws clusters as soon as a source's centroids arrive, instead of only after you leave the page and come back.
 - A "?" beside the Clusters heading explains what the page does.

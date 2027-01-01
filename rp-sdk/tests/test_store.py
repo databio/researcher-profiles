@@ -531,7 +531,7 @@ class TestCreateAppOverAStore:
 
     def test_the_read_surface_is_backend_agnostic(self, both_stores, make_api_client, jane_doe):
         c = make_api_client(both_stores)
-        assert c.get("/readyz").json() == {"status": "ok", "detail": None}
+        assert c.get("/health/ready").json()["status"] == "UP"
         assert [p["slug"] for p in c.get("/api/v1/profiles").json()["results"]] == ["jane-doe"]
         fields = c.get("/api/v1/profiles/jane-doe").json()["fields"]
         assert fields["name"] == jane_doe.name

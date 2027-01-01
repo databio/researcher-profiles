@@ -415,8 +415,9 @@ def _share_routes():
     request, and that took longer than the requests (about 8 s of the suite).
     Only equal settings share, so anything ``create_app`` decides per app (a
     gate in token mode, say) is still tested as built. Handlers read the store
-    and hooks from ``request.app.state``; an app's own routes (``/livez``,
-    ``/readyz``, ``/openapi.json``) close over it and are not shared.
+    and hooks from ``request.app.state``; an app's own routes
+    (``/openapi.json``) and its health router (``/health/live``,
+    ``/health/ready``) close over it and are not shared.
 
     Shared routes read the first app's ``dependency_overrides``, so every app
     here holds that same dict: set keys in it, do not replace it. It is emptied
@@ -426,10 +427,18 @@ def _share_routes():
 
     first: dict = {}
 
+    def is_own(route):
+        if isinstance(route, Route):
+            return True
+        sub = getattr(route, "original_router", None)
+        return any(
+            getattr(r, "path", "").startswith("/health/") for r in getattr(sub, "routes", ())
+        )
+
     def share(app, settings):
         donor = first.setdefault(settings, app)
-        own = [r for r in app.router.routes if isinstance(r, Route)]
-        included = [r for r in donor.router.routes if not isinstance(r, Route)]
+        own = [r for r in app.router.routes if is_own(r)]
+        included = [r for r in donor.router.routes if not is_own(r)]
         assert included and len(own) + len(included) == len(app.router.routes)
         app.router.routes[:] = [*own, *included]
         app.dependency_overrides = donor.dependency_overrides

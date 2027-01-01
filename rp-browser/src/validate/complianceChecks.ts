@@ -272,30 +272,30 @@ export async function dynamicApiChecks(
 
   // Health: two probes at the server root, strip /api/vN suffix.
   const serverRoot = base.replace(/\/api\/v\d+$/, "");
-  const livez = await fetchJson<Record<string, unknown>>(`${serverRoot}/livez`);
+  const live = await fetchJson<Record<string, unknown>>(`${serverRoot}/health/live`);
   add({
-    id: "dynamic-livez",
+    id: "dynamic-health-live",
     title: "Liveness Endpoint",
     severity: "error",
-    passed: livez.ok && livez.value.status === "alive",
-    message: livez.ok
-      ? livez.value.status === "alive"
-        ? 'GET /livez returns status "alive".'
-        : `GET /livez status is "${String(livez.value.status)}", expected "alive".`
-      : `GET /livez failed: ${livez.detail}`,
+    passed: live.ok && live.value.status === "UP",
+    message: live.ok
+      ? live.value.status === "UP"
+        ? 'GET /health/live returns status "UP".'
+        : `GET /health/live status is "${String(live.value.status)}", expected "UP".`
+      : `GET /health/live failed: ${live.detail}`,
   });
 
-  const readyz = await fetchJson<Record<string, unknown>>(`${serverRoot}/readyz`);
+  const ready = await fetchJson<Record<string, unknown>>(`${serverRoot}/health/ready`);
   add({
-    id: "dynamic-readyz",
+    id: "dynamic-health-ready",
     title: "Readiness Endpoint",
     severity: "error",
-    passed: readyz.ok && readyz.value.status === "ok",
-    message: readyz.ok
-      ? readyz.value.status === "ok"
-        ? 'GET /readyz returns status "ok".'
-        : `GET /readyz status is "${String(readyz.value.status)}", expected "ok".`
-      : `GET /readyz failed: ${readyz.detail}`,
+    passed: ready.ok && ready.value.status === "UP",
+    message: ready.ok
+      ? ready.value.status === "UP"
+        ? 'GET /health/ready returns status "UP".'
+        : `GET /health/ready status is "${String(ready.value.status)}", expected "UP".`
+      : `GET /health/ready failed: ${ready.detail}`,
   });
 
   // GET /profiles: the page-based list envelope {results, pagination}.

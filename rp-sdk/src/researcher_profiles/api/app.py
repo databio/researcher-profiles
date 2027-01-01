@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from typing import Any, Optional
 from urllib.parse import quote
 
-from fastapi import FastAPI, Response
+from fastapi import FastAPI
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 from starlette.routing import Match, Mount
@@ -25,8 +25,8 @@ try:
 except ImportError:  # pragma: no cover - the vectors extra is optional
     pass
 
+from .._vendor.vitals.routes import Health
 from ..env import RETIRED_ENV_VARS
-from ..models.api import HealthResponse
 from ..profile.folder import ProfileFolder
 from ..store import ProfileStore, build_store
 from ..store.config import DATABASE_URL_ENV_VAR, PROFILES_ROOT_ENV_VAR
@@ -151,10 +151,9 @@ def create_app(
     # answer "may this credential push at all"; this hook answers "may it push
     # this rid", raising ``HTTPException(403)`` to refuse.
     app.state.push_gate = None
-    # A host's embedding preflight sets this False so ``/readyz`` answers 503;
-    # otherwise /match would silently return no matches.
+    # A host's embedding preflight sets this False so ``/health/ready`` answers
+    # 503; otherwise /match would silently return no matches.
     app.state.embedding_healthy = True
-    app.state.embedding_health_detail = None
     for hook in pre_commit_hooks or ():
         store.add_pre_commit_hook(hook)
 
@@ -170,30 +169,19 @@ def create_app(
     if callable(getattr(store, "unit_of_work", None)):
         app.add_middleware(_UnitOfWorkMiddleware, store=store)
 
-    @app.get("/livez")
-    async def livez() -> dict[str, str]:
-        """Liveness: answers whenever the event loop turns, touching no store or I/O.
-        The route for a container check."""
-        return {"status": "alive"}
+    # ``/health/live`` checks nothing (the container check); ``/health/ready``
+    # checks the host's embedding flag and, on a SQL store, the database. A
+    # host adds its own ready checks with ``app.state.health.add_ready``.
+    health = Health()
+    health.add_ready("embedding", lambda: getattr(app.state, "embedding_healthy", True))
+    engine = getattr(store, "engine", None)
+    if engine is not None:
+        # Only a SQL store has an engine, so SQLAlchemy is already imported.
+        from .._vendor.vitals.database import database_check
 
-    @app.get("/readyz", response_model=HealthResponse)
-    def readyz(response: Response) -> HealthResponse:
-        """Readiness: 200 ``ok``, or 503 ``degraded`` with why. Not for a container check."""
-        detail = None
-        engine = getattr(store, "engine", None)
-        if not getattr(app.state, "embedding_healthy", True):
-            detail = getattr(app.state, "embedding_health_detail", None) or "degraded"
-        elif engine is not None:
-            try:
-                with engine.connect() as conn:
-                    conn.exec_driver_sql("SELECT 1")
-            except Exception as e:  # Boundary: any failure means "not ready".
-                detail = f"database unreachable: {type(e).__name__}"
-                logger.warning("readyz: %s", detail)
-        if detail is not None:
-            response.status_code = 503
-            return HealthResponse(status="degraded", detail=detail)
-        return HealthResponse(status="ok")
+        health.add_ready("database", database_check(engine))
+    app.state.health = health
+    app.include_router(health.router())
 
     app.include_router(v1_router)
     # Gated by hooks.edit_gate inside the service functions.

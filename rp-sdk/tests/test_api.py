@@ -104,12 +104,17 @@ def _dotted_get(payload, dotted):
 class TestServerCore:
     """The HTTP surface itself: routes, auth, and error mapping."""
 
-    def test_livez_and_readyz(self, api_client):
-        assert api_client.get("/livez").json() == {"status": "alive"}
-        r = api_client.get("/readyz")
+    def test_health_live_and_ready(self, api_client):
+        live = api_client.get("/health/live")
+        assert (live.status_code, live.json()) == (200, {"status": "UP", "checks": []})
+        r = api_client.get("/health/ready")
         assert r.status_code == 200
         # Says how it is and nothing else: no store location, no counts.
-        assert r.json() == {"status": "ok", "detail": None}
+        assert r.json() == {"status": "UP", "checks": [{"name": "embedding", "status": "UP"}]}
+        api_client.app.state.embedding_healthy = False
+        r = api_client.get("/health/ready")
+        assert r.status_code == 503
+        assert r.json() == {"status": "DOWN", "checks": [{"name": "embedding", "status": "DOWN"}]}
 
     def test_list_profiles(self, api_client):
         r = api_client.get("/api/v1/profiles")
@@ -262,7 +267,7 @@ class TestServerCore:
         assert c.post("/api/v1/match", json={"query": "x"}).status_code == 401
         # 200, or 503 with no embedding index; never 401 with the token.
         assert c.post("/api/v1/match", json={"query": "x"}, headers=auth).status_code != 401
-        assert c.get("/readyz").status_code == 200
+        assert c.get("/health/ready").status_code == 200
 
     def test_search_endpoint_with_stubbed_index(self, api_client, monkeypatch):
         # Stub the server's chunk search.
