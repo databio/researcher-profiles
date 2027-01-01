@@ -1,8 +1,16 @@
-"""Walk a paged list endpoint: page-based or token-based, one loop."""
+"""Walk a paged list endpoint: page-based or token-based, one loop.
+
+The code is the shared ``paging`` package's (``_vendor/paging/client.py``),
+which raises :class:`PagingReplyError` on a reply it cannot follow rather than
+returning a short list. rp-sdk asks for 1000 rows a page; servers clamp.
+"""
 
 from __future__ import annotations
 
 from typing import Any, Callable, Iterator, Optional
+
+from .._vendor.paging import client as _shared
+from .._vendor.paging.client import PagingReplyError
 
 
 def walk_pages(
@@ -17,24 +25,7 @@ def walk_pages(
     ``pagination.next_page_token`` when the server sends one, else
     ``page`` up to ``total_pages``.
     """
-    base = dict(params or {})
-    page, token = 0, None
-    while True:
-        q = {**base, "page_size": page_size}
-        if token:
-            q["page_token"] = token
-        elif page:
-            q["page"] = page
-        body = fetch(q)
-        yield from body.get("results") or []
-        p = body.get("pagination") or {}
-        token = p.get("next_page_token")
-        if token:
-            continue
-        if p.get("page") is not None and p["page"] + 1 < (p.get("total_pages") or 0):
-            page = p["page"] + 1
-            continue
-        return
+    return _shared.walk_pages(fetch, params, page_size=page_size)
 
 
 def iter_results(
@@ -49,15 +40,7 @@ def iter_results(
     Raises ``PermissionError`` on 401 and the client's error on any other
     HTTP failure.
     """
-
-    def fetch(q: dict[str, Any]) -> dict:
-        resp = http.get(path, params=q)
-        if resp.status_code == 401:
-            raise PermissionError(resp.text)
-        resp.raise_for_status()
-        return resp.json()
-
-    return walk_pages(fetch, params, page_size=page_size)
+    return _shared.iter_results(http, path, params, page_size=page_size)
 
 
-__all__ = ["iter_results", "walk_pages"]
+__all__ = ["PagingReplyError", "iter_results", "walk_pages"]

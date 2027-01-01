@@ -5,10 +5,11 @@ The wire contract for ``researcher_profiles.api`` and
 on-disk models in ``schema/`` so the two can evolve independently.
 """
 
-from typing import Generic, Literal, Optional, TypeVar
+from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_serializer
+from pydantic import BaseModel, ConfigDict, Field
 
+from .._vendor.paging.models import Paged, Pagination
 from ..schema import ResearchInterest
 
 
@@ -16,44 +17,9 @@ class _APIModel(BaseModel):
     model_config = ConfigDict(extra="allow", populate_by_name=True)
 
 
-# ---------------------------------------------------------------------------
-# Paging: the one list envelope (GA4GH ``PagedResponse``)
-# ---------------------------------------------------------------------------
-
-T = TypeVar("T")
-
-
-class Pagination(BaseModel):
-    """Where one page sits. Page-based fields and ``next_page_token`` never mix."""
-
-    #: Page-based only: this page's number, from 0.
-    page: Optional[int] = None
-    #: The page size actually used, after clamping.
-    page_size: int
-    #: Matching rows before paging; omitted when not meaningful (ranked search).
-    total: Optional[int] = None
-    #: Page-based only.
-    total_pages: Optional[int] = None
-    #: Token-based only: pass back as ``page_token``; ``null`` when done.
-    next_page_token: Optional[str] = None
-
-    @model_serializer(mode="wrap")
-    def _one_style(self, handler):
-        """Write only the fields of this page's style (and ``total`` when known)."""
-        out = handler(self)
-        drop = {"next_page_token"} if self.page is not None else {"page", "total_pages"}
-        if self.total is None:
-            drop.add("total")
-        return {k: v for k, v in out.items() if k not in drop}
-
-
-class Paged(BaseModel, Generic[T]):
-    """One page of a list endpoint: ``{results, pagination, note}``."""
-
-    results: list[T]
-    pagination: Pagination
-    #: Set when the server lowered ``page_size`` or left something out.
-    note: Optional[str] = None
+# The one list envelope (GA4GH ``PagedResponse``), ``Pagination`` and
+# ``Paged``, is the shared ``paging`` package's, vendored from api-vitals into
+# ``_vendor/paging``, so every lab app sends the same shape.
 
 
 # ---------------------------------------------------------------------------
