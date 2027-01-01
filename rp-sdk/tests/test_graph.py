@@ -181,8 +181,10 @@ def test_graph_rebuilds_identically_from_store(graph_root: Path):
     ids=["coauthor", "clear", "external-by-affiliation", "unknown-candidate"],
 )
 def test_coi_check(
-    make_api_client, graph_root: Path, author_set, candidate, status, has_coi, reason
+    make_api_client, graph_root: Path, monkeypatch, author_set, candidate, status, has_coi, reason
 ):
+    # Pin the year so the 2022 coauthorship stays inside the default 4-year window.
+    monkeypatch.setattr("researcher_profiles.graph.graph._current_year", lambda: 2024)
     client = make_api_client(graph_root)
     r = client.post("/api/v1/coi/check", json={"author_set": author_set, "candidate": candidate})
     assert r.status_code == status, r.text
