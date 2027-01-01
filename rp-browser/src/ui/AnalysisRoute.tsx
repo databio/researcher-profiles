@@ -1,26 +1,15 @@
 /**
- * Guard for the Browse analysis views: with nothing loaded, render an empty
- * state (replaceable by the host's `emptyScreen` slot) instead.
+ * Guard for Browse's tabs: with nothing loaded, show the first-run screen
+ * (`Welcome`, or the host's `emptyScreen`) instead.
  */
 import type { ReactNode } from "react";
-import { ShellState } from "./ShellState";
+import { Welcome } from "./Welcome";
 import { useStore } from "../store";
 import { useShellSlots } from "../slots";
 
 export function AnalysisRoute({ children }: { children: ReactNode }) {
   const { cards } = useStore();
   const slots = useShellSlots();
-  if (cards.length === 0) {
-    return (
-      <>
-        {slots.emptyScreen ?? (
-          <ShellState
-            title="Nothing to analyze yet."
-            body="Add a profile source from the sidebar to get started."
-          />
-        )}
-      </>
-    );
-  }
+  if (cards.length === 0) return <>{slots.emptyScreen ?? <Welcome />}</>;
   return <>{children}</>;
 }

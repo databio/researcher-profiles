@@ -37,6 +37,12 @@ function Cta({
 export function Home() {
   const slots = useShellSlots();
   if (slots.homeRedirect) return <Navigate to={slots.homeRedirect} replace />;
+  return <Landing />;
+}
+
+/** The landing page itself, with no redirect; also a host's /about (`aboutIsLanding`). */
+export function Landing() {
+  const slots = useShellSlots();
 
   const actions: HomeAction[] = slots.homeActions ?? [
     { label: "Browse profiles", href: "/browse", primary: true },
@@ -49,7 +55,7 @@ export function Home() {
     <div className="home">
       <section className={hero ? "home__hero home__hero--branded" : "home__hero"}>
         {hero ? (
-          <div className="home__mark">{hero.mark}</div>
+          hero.mark && <div className="home__mark">{hero.mark}</div>
         ) : (
           <p className="home__eyebrow">{__RP_APP_NAME__}</p>
         )}
@@ -71,7 +77,7 @@ export function Home() {
             <Cta
               key={a.href + a.label}
               href={a.href}
-              className={a.primary ? "btn btn--primary" : "btn btn--secondary"}
+              className={a.primary ? "btn btn--primary" : "btn"}
             >
               {a.label}
             </Cta>

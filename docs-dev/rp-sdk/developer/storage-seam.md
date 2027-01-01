@@ -138,8 +138,10 @@ Within one write unit, in this exact order:
    `WriteContext`.
 4. Only then does the unit commit.
 
-`content_hash` spans two artifacts: the canonical profile document bytes
-and the SOUL text, NUL-separated. A soul-only write refreshes it too. That
+`content_hash` spans three artifacts: the canonical profile document bytes,
+the SOUL text and the expertise narrative, NUL-separated
+(`researcher_profiles._content_hash.content_hash_for`). A soul-only or
+narrative-only write refreshes it too. That
 is why derived state is refreshed by the write unit and not by the document
 writer.
 

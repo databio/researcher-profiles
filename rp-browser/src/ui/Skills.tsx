@@ -36,8 +36,13 @@ const SKILLS: SkillDef[] = [
   },
 ];
 
-function skillUrl(path: string): string {
-  return new URL(`skills/${path}`, document.baseURI).href;
+/**
+ * A skill file's address. The skills sit at the app's root, so resolve from
+ * the app's base, not the page: from /manage/ann/ a relative "skills/" would
+ * land on /manage/ann/skills/.
+ */
+export function skillUrl(path: string): string {
+  return new URL(`skills/${path}`, new URL(import.meta.env.BASE_URL, window.location.origin)).href;
 }
 
 /** The "Talk to a profile" prompt with one profile's base URL filled in. */
@@ -53,7 +58,7 @@ export function CopyButton({ text }: { text: string }) {
   return (
     <button
       type="button"
-      className="btn btn--ghost text-sm"
+      className="btn"
       onClick={() => {
         navigator.clipboard.writeText(text).then(() => {
           setCopied(true);
@@ -69,7 +74,7 @@ export function CopyButton({ text }: { text: string }) {
 export function Skills() {
   return (
     <div className="content-page">
-      <h1 className="content-page__title">Skills</h1>
+      <h1 className="page-title">Skills</h1>
 
       <section className="content-page__section">
         <p>

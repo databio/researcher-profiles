@@ -103,6 +103,19 @@ function nodeToPaper(node: unknown): PaperEntry | null {
     entry.summary_available = record.summary_available;
   }
 
+  const doi = asString(record.doi);
+  if (doi) entry.doi = doi;
+
+  // The paper in one plain sentence, as the build wrote it (the full summary
+  // is a separate file, `summary_available`).
+  const takeaway = asString(record.summary);
+  if (takeaway) entry.takeaway = takeaway;
+
+  for (const key of ["cited_by_count", "total_authors"] as const) {
+    const n = record[key];
+    if (typeof n === "number" && Number.isFinite(n)) entry[key] = n;
+  }
+
   return entry;
 }
 

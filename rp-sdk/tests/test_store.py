@@ -66,8 +66,10 @@ def _assert_proof_stripped(store, slug: str) -> None:
     kinds = [p["kind"] for p in stored.get("proof", [])]
     assert "orcid_login" not in kinds
     assert "orcid_roundtrip" in kinds
-    soul = store.get(slug).soul or ""
-    assert store.content_hash(slug) == content_hash_for(stored, soul)
+    prof = store.get(slug)
+    assert store.content_hash(slug) == content_hash_for(
+        stored, prof.soul or "", prof.expertise or ""
+    )
 
 
 @pytest.fixture

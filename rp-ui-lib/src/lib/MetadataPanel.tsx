@@ -1,4 +1,5 @@
 import type { ProfileMetadataPayload } from "../types";
+import { PROVENANCE_LABELS } from "./provenance";
 import styles from "./viewer.module.css";
 
 // The wire contract types `training` / `career` as untyped dicts (list[dict]).
@@ -27,21 +28,18 @@ function spanLabel(start?: number | null, end?: number | null, held = false): st
   return null;
 }
 
-// Who asserted this profile, and on what basis. Only `orcid_verified` means
-// the subject endorsed it; the rest are honest labels for the other cases.
-const PROVENANCE_LABELS: Record<string, string> = {
-  orcid_verified: "The ORCID record links back to this profile",
-  self_published: "Published by the subject about themselves",
-  third_party: "Built by someone else about this researcher",
-  synthetic: "Not a real person",
-  historical: "A historical figure, who cannot hold an ORCID",
-};
-
 /**
  * Training and career histories plus the expertise tag cloud. Presentational
- * only; renders nothing when all sections are empty.
+ * only; renders nothing when all sections are empty. Pass `title={null}` when
+ * the host gives the panel a heading of its own.
  */
-export function MetadataPanel({ metadata }: { metadata: ProfileMetadataPayload }) {
+export function MetadataPanel({
+  metadata,
+  title = "Background",
+}: {
+  metadata: ProfileMetadataPayload;
+  title?: string | null;
+}) {
   const training = (metadata.training ?? []) as TrainingEntry[];
   const career = (metadata.career ?? []) as CareerEntry[];
   const expertise = metadata.expertise ?? [];
@@ -53,7 +51,7 @@ export function MetadataPanel({ metadata }: { metadata: ProfileMetadataPayload }
 
   return (
     <section className={styles.section}>
-      <h2 className={styles.sectionTitle}>Background</h2>
+      {title !== null && <h2 className={styles.sectionTitle}>{title}</h2>}
       {(provenance || license) && (
         <div className={styles.headerMeta}>
           {provenance && (

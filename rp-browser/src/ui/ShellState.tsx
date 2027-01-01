@@ -35,7 +35,7 @@ export function ShellState({ title, body, actions, warning }: Props) {
                   <Link
                     key={i}
                     to={a.href}
-                    className={a.primary ? "btn btn--primary" : "btn btn--secondary"}
+                    className={a.primary ? "btn btn--primary" : "btn"}
                   >
                     {a.label}
                   </Link>
@@ -43,7 +43,7 @@ export function ShellState({ title, body, actions, warning }: Props) {
                   <a
                     key={i}
                     href={a.href}
-                    className={a.primary ? "btn btn--primary" : "btn btn--secondary"}
+                    className={a.primary ? "btn btn--primary" : "btn"}
                   >
                     {a.label}
                   </a>
@@ -51,7 +51,7 @@ export function ShellState({ title, body, actions, warning }: Props) {
               ) : (
                 <button
                   key={i}
-                  className={a.primary ? "btn btn--primary" : "btn btn--secondary"}
+                  className={a.primary ? "btn btn--primary" : "btn"}
                   onClick={a.onClick}
                   disabled={a.disabled}
                 >

@@ -8,6 +8,7 @@ import { RouterProvider } from "react-router";
 import type { RouteObject } from "react-router";
 import { createRouter } from "./routes";
 import { ErrorBoundary } from "./ui/ErrorBoundary";
+import { applyTheme, followSystem } from "./theme";
 import "./styles/main.css";
 
 export interface MountOptions {
@@ -21,6 +22,9 @@ export interface MountOptions {
 }
 
 export function mountApp(container: HTMLElement, opts: MountOptions = {}): void {
+  // Before the first render, so a dark page never flashes light.
+  applyTheme();
+  followSystem();
   const router = createRouter(opts.routes ?? []);
   const tree = <RouterProvider router={router} />;
   ReactDOM.createRoot(container).render(

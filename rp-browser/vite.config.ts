@@ -1,6 +1,5 @@
 import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
-import { viteStaticCopy } from "vite-plugin-static-copy";
 import { resolve } from "path";
 
 // Vite 8's native config loader deprecates CommonJS `__dirname`; use the ESM
@@ -40,18 +39,6 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       htmlAppName(appName),
-      viteStaticCopy({
-        targets: [
-          // The ORT runtime transformers.js loads (its onnxruntime-web/webgpu
-          // bundle wants the asyncify build), self-hosted at /ort/ so no CDN
-          // fetch. stripBase flattens node_modules/... away.
-          {
-            src: "node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.{wasm,mjs}",
-            dest: "ort",
-            rename: { stripBase: true },
-          },
-        ],
-      }),
     ],
     define: {
       __RP_APP_NAME__: JSON.stringify(appName),

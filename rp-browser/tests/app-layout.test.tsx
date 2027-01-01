@@ -3,14 +3,18 @@
  * The app shell and the slots that shape it.
  *
  * What these pin:
- *  - the standalone browser keeps its own left links (Browse, Validate,
- *    Skills), and a host's `nav` slot replaces exactly those; About and
- *    `navExtras` stay on the right either way;
- *  - the header search shows once profiles are loaded and opens /browse?q=;
- *  - Browse reads its filter from ?q= and writes it back;
- *  - `showSources: false` hides the Browse sidebar;
+ *  - the standalone browser's rail groups (Browse; Tools: Validate, Skills),
+ *    and a host's `railGroups` (or the older `nav`) replacing exactly those;
+ *    About and `navExtras` stay at the bottom either way;
+ *  - the rail collapses (remembered, from the brand row) and opens as a phone drawer;
+ *  - Browse is the tab row, then its title, then the open tab: Search
+ *    (/browse?q=, a table of everyone, narrowed by name, affiliation or
+ *    field), and Topics only when the host gives `topics` (Search alone has
+ *    no tab row); with nothing loaded the tabs and title stay;
+ *  - Search reads its filter from ?q= and writes it back;
+ *  - `showSources: false` hides the sources sidebar;
  *  - `homeRedirect` sends the landing page elsewhere;
- *  - `profileActions` renders on each Browse row.
+ *  - `profileActions` stays out of Search's rows.
  */
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
 import { act } from "react";
@@ -18,7 +22,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { AppLayout } from "../src/AppLayout";
 import { Home } from "../src/ui/Home";
-import { Inventory } from "../src/ui/Inventory";
+import { About } from "../src/ui/About";
+import { Browse } from "../src/ui/Browse";
 import { ShellSlotsProvider, type ShellSlots } from "../src/slots";
 import { useStore, type ProfileCard } from "../src/store";
 
@@ -60,7 +65,9 @@ async function render(slots: Partial<ShellSlots> = {}, path = "/"): Promise<HTML
         element: <AppLayout />,
         children: [
           { index: true, element: <Home /> },
-          { path: "browse", element: <Inventory /> },
+          { path: "browse", element: <Browse tab="search" /> },
+          { path: "browse/topics", element: <Browse tab="topics" /> },
+          { path: "about", element: <About /> },
           { path: "*", element: <p>elsewhere</p> },
         ],
       },
@@ -85,50 +92,151 @@ const texts = (el: Element | null) =>
 
 const location = () => router!.state.location.pathname + router!.state.location.search;
 
-describe("header nav", () => {
-  it("shows Browse, Validate and Skills on the left when standalone", async () => {
+describe("rail", () => {
+  it("shows Browse, then the tools, when standalone", async () => {
     const el = await render({}, "/browse");
-    const left = el.querySelector(".app-header__nav");
-    expect(texts(left)).toEqual(["Browse", "Validate", "Skills"]);
-    expect(left?.querySelector(".nav-link--active")?.textContent).toBe("Browse");
-    expect(texts(el.querySelector('nav[aria-label="Help"]'))).toEqual(["About"]);
+    const nav = el.querySelector('nav[aria-label="Pages"]');
+    expect(texts(nav)).toEqual(["Browse", "Validate", "Skills"]);
+    // No section headings.
+    expect(nav?.querySelector(".rail-group__label")).toBeNull();
+    expect(nav?.querySelector(".rail-link--active")?.textContent).toBe("Browse");
+    // No About link; the theme row is the bottom's only entry.
+    expect(texts(el.querySelector('nav[aria-label="Help"]'))).toEqual([]);
   });
 
-  it("puts a host's nav in place of the built-in links", async () => {
-    const el = await render({
-      nav: <a className="nav-link" href="/mine">Mine</a>,
-      navExtras: <a className="nav-link" href="/docs">Docs</a>,
+  it("puts a host's groups in place of the built-in ones, lit by their match", async () => {
+    const Dot = () => <svg />;
+    const el = await render(
+      {
+        railGroups: [
+          { id: "a", items: [{ to: "/mine", label: "Mine", icon: Dot }] },
+          { id: "b", items: [{ to: "/browse", label: "All", icon: Dot, match: (p) => p === "/browse" }] },
+        ],
+        navExtras: <a className="rail-link" href="/docs">Docs</a>,
+      },
+      "/browse",
+    );
+    const nav = el.querySelector('nav[aria-label="Pages"]');
+    expect(texts(nav)).toEqual(["Mine", "All"]);
+    expect(nav?.querySelector(".rail-link--active")?.textContent).toBe("All");
+    expect(texts(el.querySelector('nav[aria-label="Help"]'))).toEqual(["Docs"]);
+  });
+
+  it("still takes the older nav slot when there are no groups", async () => {
+    const el = await render({ nav: <a className="rail-link" href="/mine">Mine</a> });
+    expect(texts(el.querySelector('nav[aria-label="Pages"]'))).toEqual(["Mine"]);
+  });
+
+  it("collapses to icons and remembers it", async () => {
+    localStorage.removeItem("rp-rail-collapsed");
+    const el = await render();
+    const shell = el.querySelector(".app-shell")!;
+    expect(shell.getAttribute("data-rail")).toBe("open");
+    await act(async () => (el.querySelector(".app-rail__collapse") as HTMLButtonElement).click());
+    expect(shell.getAttribute("data-rail")).toBe("collapsed");
+    expect(localStorage.getItem("rp-rail-collapsed")).toBe("1");
+    // The collapse button sits in the brand row.
+    expect(el.querySelector(".app-rail__brand .app-rail__collapse")).not.toBeNull();
+
+    localStorage.removeItem("rp-rail-collapsed");
+  });
+
+  it("opens as a drawer from the menu button and closes on navigation", async () => {
+    const el = await render({}, "/about");
+    const shell = el.querySelector(".app-shell")!;
+    await act(async () => (el.querySelector(".app-menu-btn") as HTMLButtonElement).click());
+    expect(shell.getAttribute("data-drawer")).toBe("open");
+    await act(async () => {
+      await router!.navigate("/browse");
     });
-    expect(texts(el.querySelector(".app-header__nav"))).toEqual(["Mine"]);
-    expect(texts(el.querySelector('nav[aria-label="Help"]'))).toEqual(["About", "Docs"]);
+    expect(shell.getAttribute("data-drawer")).toBe("closed");
   });
 });
 
-describe("header search", () => {
-  it("is hidden until profiles are loaded", async () => {
-    const el = await render();
-    expect(el.querySelector('form[role="search"]')).toBeNull();
+describe("theme row", () => {
+  it("sits last at the bottom of the rail, below the host's extras, and cycles the theme", async () => {
+    localStorage.removeItem("rp-theme");
+    const el = await render({ navExtras: <span className="extra">Send feedback</span> });
+    const bottom = el.querySelector('nav[aria-label="Help"]')!;
+    const last = bottom.lastElementChild as HTMLButtonElement;
+    expect(last.previousElementSibling?.className).toBe("extra");
+    // jsdom has no system dark, so auto reads as light.
+    expect(last.textContent).toBe("Light theme (auto)");
+    await act(async () => last.click());
+    expect(last.textContent).toBe("Light theme");
+    expect(document.documentElement.dataset.theme).toBe("light");
+    await act(async () => last.click());
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(last.textContent).toBe("Dark theme");
+    expect(localStorage.getItem("rp-theme")).toBe("dark");
+    localStorage.removeItem("rp-theme");
   });
+});
 
-  it("opens Browse filtered by the text", async () => {
-    useStore.setState({ cards: [card("ann", "Ann Lee"), card("bob", "Bob Ray")] });
+describe("page chrome", () => {
+  it("puts no bar over the page and no rules in the rail", async () => {
+    useStore.setState({ cards: [card("ann", "Ann Lee")] });
     const el = await render({}, "/about");
-    const input = el.querySelector('form[role="search"] input') as HTMLInputElement;
-    await act(async () => {
-      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-      set.call(input, "ann lee");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => {
-      (input.form as HTMLFormElement).requestSubmit();
-    });
-    expect(location()).toBe("/browse?q=ann%20lee");
-    const rows = [...el.querySelectorAll("tbody tr")].map((r) => r.querySelector("td")?.textContent);
-    expect(rows).toEqual(["Ann Lee"]);
+    expect(el.querySelector("header")).toBeNull();
+    expect(el.querySelector(".app-rail hr")).toBeNull();
+    expect(el.querySelectorAll(".app-main .app-brand")).toHaveLength(0);
   });
 });
 
 describe("Browse", () => {
+  const tabs = (el: HTMLElement) => texts(el.querySelector('nav[aria-label="Browse pages"]'));
+  const open = (el: HTMLElement) =>
+    el.querySelector('nav[aria-label="Browse pages"] [aria-current="page"]')?.textContent;
+
+  it("puts the tabs, then the title, over Search, and Topics only with the host's topics", async () => {
+    useStore.setState({ cards: [card("ann", "Ann Lee")] });
+    let el = await render({}, "/browse");
+    // Search alone: no tab row.
+    expect(el.querySelector('nav[aria-label="Browse pages"]')).toBeNull();
+    expect(el.querySelector(".page-title")?.textContent).toBe("Browse");
+    expect(el.querySelector('input[type="search"]')).not.toBeNull();
+    act(() => root?.unmount());
+    root = null;
+    el = await render({ topics: <p data-testid="map">Map</p> }, "/browse/topics");
+    expect(tabs(el)).toEqual(["Search", "Topics"]);
+    expect(open(el)).toBe("Topics");
+    expect(el.querySelector(".page-tabs")?.nextElementSibling?.className).toBe("page-title");
+    expect(el.querySelector('[data-testid="map"]')).not.toBeNull();
+    expect(el.querySelector('input[type="search"]')).toBeNull();
+  });
+
+  it("opens Search at /browse/topics on a host with no topics", async () => {
+    useStore.setState({ cards: [card("ann", "Ann Lee")] });
+    const el = await render({}, "/browse/topics");
+    expect(el.querySelector('input[type="search"]')).not.toBeNull();
+  });
+
+  it("keeps the tabs and title with nothing loaded, and shows the empty state in the tab", async () => {
+    const el = await render(
+      { emptyScreen: <p data-testid="empty">Nothing</p>, topics: <p>Map</p> },
+      "/browse",
+    );
+    expect(tabs(el)).toEqual(["Search", "Topics"]);
+    expect(el.querySelector(".page-title")?.textContent).toBe("Browse");
+    expect(el.querySelector('[data-testid="empty"]')).not.toBeNull();
+  });
+
+  it("matches people by name from ?q=", async () => {
+    useStore.setState({ cards: [card("ann", "Ann Lee"), card("bob", "Bob Ray")] });
+    const el = await render({}, "/browse?q=ann%20lee");
+    const people = [...el.querySelectorAll("tbody tr td:first-child")].map((n) => n.textContent);
+    expect(people).toEqual(["Ann Lee"]);
+  });
+
+  it("lists everyone before you type, and never the host's topics", async () => {
+    useStore.setState({ cards: [card("ann", "Ann Lee", { field: "Genomics" }), card("bob", "Bob Ray")] });
+    const el = await render({ topics: <p data-testid="map">Map</p> }, "/browse");
+    expect(el.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(el.querySelector('[data-testid="map"]')).toBeNull();
+  });
+});
+
+describe("Search", () => {
   beforeEach(() => {
     useStore.setState({
       cards: [card("ann", "Ann Lee", { field: "Genomics" }), card("bob", "Bob Ray")],
@@ -156,15 +264,13 @@ describe("Browse", () => {
     expect((await render({ showSources: false }, "/browse")).querySelector(".app-sidebar")).toBeNull();
   });
 
-  it("renders the host's profile actions on each row", async () => {
+  it("keeps the host's profile actions out of its rows", async () => {
     const el = await render(
       { profileActions: (ctx) => <button type="button">Follow {ctx.slug}</button> },
       "/browse",
     );
-    const buttons = [...el.querySelectorAll("tbody td:last-child button")].map((b) => b.textContent);
-    expect(buttons).toEqual(["Follow ann", "Follow bob"]);
-    await act(async () => (el.querySelector("tbody td:last-child button") as HTMLButtonElement).click());
-    expect(location()).toBe("/browse");
+    expect(el.querySelectorAll("tbody tr")).toHaveLength(2);
+    expect(el.querySelector("tbody")?.textContent).not.toContain("Follow");
   });
 });
 
@@ -178,5 +284,17 @@ describe("home", () => {
     const el = await render({ homeRedirect: "/me" });
     expect(location()).toBe("/me");
     expect(el.textContent).toContain("elsewhere");
+  });
+
+  it("shows the generic About at /about by default", async () => {
+    const el = await render({}, "/about");
+    expect(el.querySelector(".page-title")?.textContent).toBe("About");
+    expect(el.querySelector(".home")).toBeNull();
+  });
+
+  it("shows the landing page at /about, without redirecting, when the host asks", async () => {
+    const el = await render({ aboutIsLanding: true, homeRedirect: "/me" }, "/about");
+    expect(location()).toBe("/about");
+    expect(el.querySelector(".home")).not.toBeNull();
   });
 });

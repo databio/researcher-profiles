@@ -375,6 +375,7 @@ class SqlArtifactStorage(ArtifactStorage):
                 return content_hash_for(
                     (row.document if row is not None else {}) or {},
                     self.artifact_text(SOUL_URL) or "",
+                    self.artifact_text(EXPERTISE_URL) or "",
                 )
             return row.content_hash
 
@@ -764,7 +765,7 @@ class SqlArtifactStorage(ArtifactStorage):
         """Recompute ``content_hash`` and the list columns inside the unit, before the hooks run.
 
         The write unit's job, not :meth:`save_document`'s, because a soul-only
-        write changes the digest too, and a paper, summary or build-state
+        or narrative-only write changes the digest too, and a paper, summary or build-state
         write changes the counts (``list_columns_for``).
         """
         s = self.session
@@ -779,8 +780,9 @@ class SqlArtifactStorage(ArtifactStorage):
         only_row = not s.new and not s.deleted and all(o is row for o in s.dirty)
         with s.no_autoflush if only_row else nullcontext():
             soul = self.artifact_text(SOUL_URL) or ""
+            expertise = self.artifact_text(EXPERTISE_URL) or ""
             columns = list_columns_for(s, int(row.profile_id), row.document or {})
-        row.content_hash = content_hash_for(row.document or {}, soul)
+        row.content_hash = content_hash_for(row.document or {}, soul, expertise)
         for name, value in columns.items():
             setattr(row, name, value)
         row.content_token = new_content_token()

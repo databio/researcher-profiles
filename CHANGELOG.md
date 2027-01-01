@@ -52,20 +52,24 @@ and the parts follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Importing the OpenAlex client no longer quiets `httpx`.
 - `/match` and `/match/reviewers` drop profiles the caller may not see before the `prefilter` and `k` cuts (`rank(allowed=...)`), so a caller who sees few profiles still gets a full ranking. `/match/reviewers` now also filters evidence to the caller's tier.
 - `/match` takes `rids` (at most 500) to rank only those people, and reports `rids_applied`.
-- `/collection.json` links the stored centroids of the caller's cards, as a static `collection.jsonld` does, so the browser's Clusters page works against a server. They are served at `/collection/embeddings/index.json` and `/collection/embeddings/centroids.bin` (SQL store only), with a row only for a profile the caller may see. New `store.centroids.stacked()`: the stacked matrix, read once per write.
+- `/collection.json` links the stored centroids of the caller's cards, as a static `collection.jsonld` does, so the browser's Similar researchers works against a server. They are served at `/collection/embeddings/index.json` and `/collection/embeddings/centroids.bin` (SQL store only), with a row only for a profile the caller may see. New `store.centroids.stacked()`: the stacked matrix, read once per write.
 
 ### rp-ui-lib
 
 - Regenerated the wire types.
 - `sourceOf` says "from papers" for inferred MeSH interests too.
+- `ProfileArticle` and `ProfileHeader` take `badges`, shown under the role and field, above the links.
 
 ### rp-browser
 
 - The validator has an `Artifact Paths` check: every `contentUrl` is a plain relative path.
 - The compliance check reads `/health/live` and `/health/ready` instead of `/health`, and wants `status` `UP`.
 - The validator sizes a collection's centroid blob by its index's row count, not the card count, so a collection where some profiles have no centroid passes.
-- The Clusters page draws clusters as soon as a source's centroids arrive, instead of only after you leave the page and come back.
-- A "?" beside the Clusters heading explains what the page does.
+- Browse has tabs at `/browse` and `/browse/topics`. Search is a table of everyone, sortable by name, affiliation, field, level and papers, and the text box narrows it by name, affiliation or field (`?q=`). It replaces the Inventory page that was at `/browse` and the Search page at `/search`. Topics shows only when the host fills the new `topics` slot. With nothing loaded, Browse shows the first-run screen (`Welcome`), or the host's `emptyScreen`.
+- Removed: `/search` and the Clusters page at `/clusters`, with no forwards, and k-means from `vec/ops`.
+- Breaking: the `searchIdle` slot is gone. Search lists everyone before you type.
+- `profileActions` renders only in the profile header. Search's rows carry no host actions.
+- New `profileBadges` slot: badges a host renders in the profile header.
 
 ## [0.3.1] - 2026-12-01
 
